@@ -1,0 +1,126 @@
+// Dev-only Gemini bridge, served by Metro (used by Expo Go, which can't open raw
+// TLS sockets). Release builds use the native GeminiSocket module instead.
+//
+//   POST /__gemini          { url, cert?, key? }  ->  { header, body, bodyBase64 }
+//   POST /__gemini/keygen                         ->  { key }   (RSA-2048, PKCS#8 PEM)
+//
+// Identity keys travel over your LAN in plain HTTP here. That's acceptable for
+// development only; the release build never sends them anywhere.
+const crypto = require('node:crypto');
+const tls = require('node:tls');
+
+const MAX_BYTES = 8 * 1024 * 1024;
+
+// Some capsules' TLS 1.3 is broken (they answer the handshake with alert 50,
+// "decode error") but TLS 1.2 works. Retry those once on 1.2 and remember them.
+const tls12Hosts = new Set();
+const isHandshakeAlert = (e) => /alert|handshake|wrong version|unsupported protocol/i.test(e.message);
+
+async function geminiRequest(req) {
+  const host = new URL(req.url).hostname;
+  try {
+    return await exchange(req, tls12Hosts.has(host));
+  } catch (e) {
+    if (tls12Hosts.has(host) || !isHandshakeAlert(e)) throw e;
+    console.log(`[gemini] ${host}: TLS 1.3 handshake failed (${e.code ?? e.message}), retrying with TLS 1.2`);
+    const out = await exchange(req, true);
+    tls12Hosts.add(host);
+    return out;
+  }
+}
+
+function exchange({ url, cert, key }, tls12Only, timeoutMs = 15000) {
+  const u = new URL(url);
+  const host = u.hostname;
+  const port = Number(u.port || 1965);
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0;
+    const socket = tls.connect(
+      {
+        host,
+        port,
+        servername: host,
+        rejectUnauthorized: false,
+        minVersion: 'TLSv1.2',
+        ...(tls12Only ? { maxVersion: 'TLSv1.2' } : {}),
+        ...(cert && key ? { cert, key } : {}),
+      },
+      () => socket.write(url + '\r\n'),
+    );
+    socket.setTimeout(timeoutMs, () => socket.destroy(new Error('Timed out')));
+    socket.on('data', (c) => {
+      chunks.push(c);
+      size += c.length;
+      if (size > MAX_BYTES) socket.end();
+    });
+    socket.on('error', reject);
+    socket.on('close', () => {
+      const buf = Buffer.concat(chunks);
+      const i = buf.indexOf('\r\n');
+      if (i < 0) return reject(new Error('Malformed response: no header line'));
+      const header = buf.subarray(0, i).toString('utf8');
+      const rest = buf.subarray(i + 2);
+      // Text is decoded here (honouring charset=); images and files go back as base64.
+      const meta = header.slice(3).trim();
+      const isText = header.startsWith('2') && (meta === '' || /^text\//i.test(meta));
+      if (isText || !header.startsWith('2')) {
+        const charset = /charset=([^;\s]+)/i.exec(meta)?.[1]?.replace(/"/g, '') || 'utf-8';
+        let body;
+        try {
+          body = new TextDecoder(charset).decode(rest);
+        } catch {
+          body = rest.toString('utf8');
+        }
+        resolve({ header, body, bodyBase64: null });
+      } else {
+        resolve({ header, body: '', bodyBase64: rest.toString('base64') });
+      }
+    });
+  });
+}
+
+function readJson(req) {
+  return new Promise((resolve, reject) => {
+    let data = '';
+    req.on('data', (c) => (data += c));
+    req.on('end', () => {
+      try {
+        resolve(data ? JSON.parse(data) : {});
+      } catch (e) {
+        reject(e);
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+function send(res, status, obj) {
+  res.statusCode = status;
+  res.setHeader('Content-Type', 'application/json');
+  res.end(JSON.stringify(obj));
+}
+
+async function geminiBridge(req, res) {
+  try {
+    if (req.url.startsWith('/__gemini/keygen')) {
+      const { privateKey } = crypto.generateKeyPairSync('rsa', {
+        modulusLength: 2048,
+        privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+        publicKeyEncoding: { type: 'spki', format: 'pem' },
+      });
+      console.log('[gemini] generated identity key');
+      return send(res, 200, { key: privateKey });
+    }
+    const body = await readJson(req);
+    if (!body.url || !body.url.startsWith('gemini://')) return send(res, 400, { error: 'POST { url: "gemini://..." }' });
+    const out = await geminiRequest(body);
+    console.log(`[gemini] ${out.header.slice(0, 2)} ${body.url}${body.cert ? ' (with identity)' : ''}`);
+    send(res, 200, out);
+  } catch (e) {
+    console.log(`[gemini] ERR ${e.message}`);
+    send(res, 502, { error: e.message });
+  }
+}
+
+module.exports = { geminiBridge };

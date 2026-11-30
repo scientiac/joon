@@ -1,0 +1,41 @@
+import { File, Paths } from 'expo-file-system';
+import { parse } from './url';
+
+const IMAGE_EXT = /\.(png|jpe?g|gif|webp|bmp)$/i;
+const AUDIO_EXT = /\.(mp3|ogg|oga|opus|wav|flac|m4a|aac)$/i;
+
+export type MediaKind = 'image' | 'audio';
+
+/** Guess from the link alone, so media links get their own UI before anything is fetched. */
+export function mediaKindOf(url: string): MediaKind | null {
+  if (!url.startsWith('gemini://')) return null;
+  const path = parse(url).path;
+  if (IMAGE_EXT.test(path)) return 'image';
+  if (AUDIO_EXT.test(path)) return 'audio';
+  return null;
+}
+
+const EXT_FOR: Record<string, string> = {
+  'audio/mpeg': 'mp3',
+  'audio/mp3': 'mp3',
+  'audio/ogg': 'ogg',
+  'audio/opus': 'opus',
+  'audio/wav': 'wav',
+  'audio/x-wav': 'wav',
+  'audio/flac': 'flac',
+  'audio/mp4': 'm4a',
+  'audio/aac': 'aac',
+};
+
+let counter = 0;
+
+/** Players want a file, not base64: drop the bytes in the cache and hand back its URI. */
+export function cacheFile(base64: string, mime: string): string {
+  const type = mime.split(';')[0].trim().toLowerCase();
+  const ext = EXT_FOR[type] ?? type.split('/')[1]?.replace(/[^a-z0-9]/g, '') ?? 'bin';
+  const file = new File(Paths.cache, `joon-${Date.now()}-${counter++}.${ext}`);
+  file.writeSync(base64, { encoding: 'base64' });
+  return file.uri;
+}
+
+export const dataUri = (base64: string, mime: string) => `data:${mime.split(';')[0].trim()};base64,${base64}`;

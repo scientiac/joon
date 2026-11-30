@@ -1,0 +1,575 @@
+import Ionicons from '@expo/vector-icons/Ionicons';
+import { memo, useEffect, useRef, useState, type ComponentRef, type ReactNode } from 'react';
+import {
+  ActivityIndicator,
+  Keyboard,
+  Pressable,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+  useWindowDimensions,
+} from 'react-native';
+import Animated, {
+  cubicBezier,
+  Extrapolation,
+  FadeIn,
+  FadeOut,
+  interpolate,
+  ReduceMotion,
+  useAnimatedKeyboard,
+  useAnimatedStyle,
+  useReducedMotion,
+  useSharedValue,
+  withSpring,
+  type CSSTransitionProperties,
+  type SharedValue,
+} from 'react-native-reanimated';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import type { Visit } from '../history';
+import type { Color, Theme } from '../theme';
+import { displayUrl } from '../url';
+import { HistorySection } from './sections/HistorySection';
+import { IdentitiesSection } from './sections/IdentitiesSection';
+import { InputSection, type InputRequest } from './sections/InputSection';
+import { SettingsSection } from './sections/SettingsSection';
+
+export type Section = 'none' | 'history' | 'settings' | 'identities' | 'input';
+
+export const COLLAPSED = 56; // the navigator circle
+const ROW = 56; // control row height when open (same as the circle, so the icon never shifts)
+const BTN = 44; // round buttons inside the row
+const PAD = 6;
+const MARGIN = 12;
+const RADIUS = 28;
+
+// One spring for the peel's every dimension, so it moves as a single object
+// and can be interrupted mid-flight.
+const SPRING = { duration: 380, dampingRatio: 0.86, reduceMotion: ReduceMotion.System };
+// Material You colours are native resources Reanimated can't blend, so state
+// changes fade a pre-coloured layer's opacity instead of animating colour.
+const FADE: CSSTransitionProperties = {
+  transitionProperty: ['opacity', 'transform'],
+  transitionDuration: 160,
+  transitionTimingFunction: cubicBezier(0.23, 1, 0.32, 1),
+};
+
+type Props = {
+  t: Theme;
+  open: boolean;
+  section: Section;
+  url: string;
+  loading: boolean;
+  bottom: number;
+  hidden: SharedValue<number>; // 0 = shown, 1 = tucked away while reading
+  history: Visit[];
+  input?: InputRequest; // capsule asked a question (status 1x); the page stays as it is
+  onAnswer: (text: string) => void;
+  onOpen: () => void;
+  onClose: () => void;
+  onSection: (s: Section) => void; // toggles
+  onSubmit: (text: string) => void;
+  onNavigate: (url: string) => void;
+  onClearHistory: () => void;
+  identity?: string; // name of the identity presented on this page, if any
+  certRequest?: { status: number; meta: string; url: string }; // capsule answered 60/61/62
+  onIdentityChanged: () => void; // retry the page with the new identity
+  searchEngine: string;
+  canForward: boolean;
+  onForward: () => void;
+  atHome: boolean;
+  onHome: () => void;
+  toast?: Toast;
+  onToastRetry: () => void;
+  onToastDismiss: () => void;
+};
+
+/** A problem the page can't fix, shown as a toast growing out of the navigator. */
+export type Toast = { id: number; title: string; detail?: string; retry: boolean };
+
+const TOAST_H = 64;
+const TOAST_MS = 5000;
+
+/**
+ * The navigator: the single place every control lives.
+ *
+ * Collapsed it's a circle. Opening stretches that same circle left into a peel,
+ * revealing the control row: identities · address · settings. Each control opens
+ * its section inside the peel, which grows upward to make room. The row moves up
+ * with it, never disappears, and highlights which section you're in.
+ */
+export const Navigator = memo(function Navigator(p: Props) {
+  const { t, open, section } = p;
+  const { width, height: screenH } = useWindowDimensions();
+  const insets = useSafeAreaInsets();
+  const reduced = useReducedMotion();
+  const keyboard = useAnimatedKeyboard();
+  const input = useRef<ComponentRef<typeof TextInput>>(null);
+  const [text, setText] = useState(p.url);
+  const [kbHeight, setKbHeight] = useState(0);
+  const [measured, setMeasured] = useState(0);
+
+  const openV = useSharedValue(0);
+  const toastV = useSharedValue(0);
+  const [shownToast, setShownToast] = useState<Toast | undefined>(p.toast); // kept while it shrinks away
+  const sectionV = useSharedValue(0); // pixel height of the section area
+
+  const W = width - MARGIN * 2;
+  const editing = open && section === 'history';
+  const active = open && section !== 'none';
+
+  // Room left above the row, so a section never runs off the top of the screen.
+  const restBottom = kbHeight ? Math.max(p.bottom, kbHeight + 12) : p.bottom;
+  const maxSection = Math.max(120, screenH - insets.top - 16 - restBottom - ROW);
+
+  useEffect(() => {
+    const show = Keyboard.addListener('keyboardDidShow', (e) => setKbHeight(e.endCoordinates.height));
+    const hide = Keyboard.addListener('keyboardDidHide', () => setKbHeight(0));
+    return () => {
+      show.remove();
+      hide.remove();
+    };
+  }, []);
+
+  useEffect(() => {
+    openV.set(withSpring(open ? 1 : 0, SPRING));
+  }, [open, openV]);
+
+  // Toast: grow out of the circle, linger, then tuck back in.
+  const { onToastDismiss } = p;
+  useEffect(() => {
+    if (!p.toast) {
+      toastV.set(withSpring(0, SPRING));
+      return;
+    }
+    setShownToast(p.toast);
+    toastV.set(withSpring(1, SPRING));
+    const timer = setTimeout(onToastDismiss, TOAST_MS);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [p.toast?.id]);
+
+  useEffect(() => {
+    sectionV.set(withSpring(active ? Math.min(measured, maxSection) : 0, SPRING));
+  }, [active, measured, maxSection, sectionV]);
+
+  // Entering the address = editing it. The field is mounted fresh each time
+  // (autoFocus), which also avoids Android not repainting a field that was hidden.
+  useEffect(() => {
+    if (editing) setText(p.url);
+  }, [editing, p.url]);
+
+  // Start the springs on the UI thread the instant a finger lands, instead of
+  // waiting for React to re-render first; the effects above then agree.
+  const openNow = () => {
+    openV.set(withSpring(1, SPRING));
+    p.onOpen();
+  };
+  const closeNow = () => {
+    openV.set(withSpring(0, SPRING));
+    sectionV.set(withSpring(0, SPRING));
+    p.onClose();
+  };
+
+  // Whole navigator: tucks away on scroll; rides the keyboard frame by frame.
+  const liftStyle = useAnimatedStyle(() => ({
+    transform: [{ translateY: -Math.max(0, keyboard.height.get() + 12 - p.bottom) }],
+  }));
+  const anchorStyle = useAnimatedStyle(() => {
+    const lift = Math.max(0, keyboard.height.get() + 12 - p.bottom);
+    const tuck = p.hidden.get() * (COLLAPSED + p.bottom);
+    return { opacity: 1 - p.hidden.get(), transform: [{ translateY: tuck - lift }] };
+  });
+
+  // The peel itself: circle → bar → bar + section.
+  const peelStyle = useAnimatedStyle(() => {
+    const v = openV.get();
+    return {
+      width: COLLAPSED + v * (W - COLLAPSED),
+      height: COLLAPSED + v * (ROW - COLLAPSED) + sectionV.get(),
+      borderRadius: interpolate(v, [0, 1], [COLLAPSED / 2, RADIUS]),
+    };
+  });
+
+  const toastStyle = useAnimatedStyle(() => {
+    const v = toastV.get();
+    return {
+      width: COLLAPSED + v * (W - COLLAPSED),
+      opacity: interpolate(v, [0, 0.25], [0, 1], Extrapolation.CLAMP),
+      transform: [{ translateY: (1 - v) * (TOAST_H + 10) }, { scale: interpolate(v, [0, 1], [0.85, 1]) }],
+    };
+  });
+  const toastContentStyle = useAnimatedStyle(() => ({
+    opacity: interpolate(toastV.get(), [0.55, 1], [0, 1], Extrapolation.CLAMP),
+  }));
+
+  // Row contents soften in as the peel uncovers them.
+  const revealStyle = useAnimatedStyle(() => ({
+    opacity: interpolate(openV.get(), [0.25, 0.9], [0, 1], Extrapolation.CLAMP),
+  }));
+  const compassStyle = useAnimatedStyle(() => {
+    const v = openV.get();
+    return {
+      opacity: interpolate(v, [0, 0.5], [1, 0], Extrapolation.CLAMP),
+      transform: [{ rotate: `${v * 90}deg` }],
+    };
+  });
+  const gearStyle = useAnimatedStyle(() => {
+    const v = openV.get();
+    return {
+      opacity: interpolate(v, [0.5, 1], [0, 1], Extrapolation.CLAMP),
+      transform: [{ rotate: `${(v - 1) * 90}deg` }],
+    };
+  });
+
+  const { host, path } = displayUrl(p.url);
+
+  return (
+    <>
+      {/* Invisible tap-catcher: tapping the page closes the navigator. No dimming — the
+          peel's shadow separates it from the page. */}
+      <Animated.View pointerEvents={open ? 'auto' : 'none'} style={StyleSheet.absoluteFill}>
+        <Pressable style={StyleSheet.absoluteFill} onPressIn={closeNow} accessibilityLabel="Close navigator" />
+      </Animated.View>
+
+      <Animated.View style={[styles.anchor, { bottom: p.bottom }, anchorStyle]} pointerEvents="box-none">
+        <Animated.View style={[styles.peel, { backgroundColor: t.chrome }, peelStyle]}>
+          {/* Control row: laid out at full width, anchored right, uncovered as the peel grows. */}
+          <View style={[styles.row, { width: W }]}>
+            <Animated.View style={[styles.slot, { right: W - PAD - BTN }, revealStyle]}>
+              <RoundButton
+                t={t}
+                label="Identities"
+                active={open && section === 'identities'}
+                disabled={!open}
+                onPress={() => p.onSection('identities')}
+              >
+                <Ionicons
+                  name={p.identity ? 'person' : 'person-outline'}
+                  size={20}
+                  color={open && section === 'identities' ? t.onAccentSoft : p.identity ? t.accent : t.fg}
+                />
+              </RoundButton>
+            </Animated.View>
+
+            {/* Outer view: UI-thread reveal. Inner: CSS focus ring. Kept apart on purpose. */}
+            <Animated.View style={[styles.address, { width: W - (PAD + BTN + PAD) * 2 }, revealStyle]}>
+              <View style={[styles.addressInner, { backgroundColor: t.surface }]}>
+                <Animated.View
+                  pointerEvents="none"
+                  style={[styles.focusRing, { borderColor: t.accent, opacity: editing ? 1 : 0 }, FADE]}
+                />
+                {editing && (
+                  <TextInput
+                    ref={input}
+                    autoFocus
+                    style={[styles.input, { color: t.fg }]}
+                    value={text}
+                    onChangeText={setText}
+                    onSubmitEditing={() => p.onSubmit(text)}
+                    placeholder="gemini://"
+                    placeholderTextColor={t.muted}
+                    selectTextOnFocus
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    keyboardType="url"
+                    returnKeyType="go"
+                    numberOfLines={1}
+                  />
+                )}
+                {!editing && (
+                  <View style={styles.displayRow}>
+                    <Pressable
+                      style={styles.display}
+                      disabled={!open}
+                      onPress={() => {
+                        setText(p.url);
+                        p.onSection('history');
+                      }}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Address ${p.url}. Edit`}
+                    >
+                      <Text numberOfLines={1} style={styles.displayText}>
+                        <Text style={{ color: t.fg, fontWeight: '500' }}>{host}</Text>
+                        <Text style={{ color: t.muted }}>{path}</Text>
+                      </Text>
+                      {p.loading && <ActivityIndicator size="small" color={t.accent} />}
+                    </Pressable>
+                    {/* Only when they'd do something: forward after going back, home when away from it. */}
+                    {p.canForward && (
+                      <PillButton t={t} icon="arrow-forward" label="Forward" disabled={!open} onPress={p.onForward} />
+                    )}
+                    {!p.atHome && (
+                      <PillButton t={t} icon="home-outline" label="Home" disabled={!open} onPress={p.onHome} />
+                    )}
+                  </View>
+                )}
+              </View>
+            </Animated.View>
+
+            <View style={[styles.slot, { right: PAD }]}>
+              <RoundButton
+                t={t}
+                label={open ? 'Settings' : 'Open navigator'}
+                active={open && section === 'settings'}
+                onPress={open ? () => p.onSection('settings') : p.onOpen}
+              >
+                <Animated.View style={[styles.icon, compassStyle]}>
+                  {p.loading ? (
+                    <ActivityIndicator color={t.accent} />
+                  ) : (
+                    <Ionicons name="compass-outline" size={24} color={t.accent} />
+                  )}
+                </Animated.View>
+                <Animated.View style={[styles.icon, gearStyle]}>
+                  <Ionicons
+                    name="settings-outline"
+                    size={20}
+                    color={open && section === 'settings' ? t.onAccentSoft : t.fg}
+                  />
+                </Animated.View>
+              </RoundButton>
+            </View>
+          </View>
+
+          {/* Section area: below the row; the peel's height reveals it. */}
+          <View style={[styles.sectionArea, { width: W }]}>
+            {active && (
+              <Animated.View
+                key={section}
+                entering={reduced ? undefined : FadeIn.duration(180).delay(60)}
+                exiting={reduced ? undefined : FadeOut.duration(100)}
+                onLayout={(e) => setMeasured(e.nativeEvent.layout.height)}
+                style={{ maxHeight: maxSection }}
+              >
+                {section === 'history' && (
+                  <HistorySection
+                    t={t}
+                    items={p.history}
+                    query={text}
+                    current={p.url}
+                    maxHeight={maxSection}
+                    onPick={p.onNavigate}
+                    engine={p.searchEngine}
+                    onGo={p.onSubmit}
+                    onClear={p.onClearHistory}
+                  />
+                )}
+                {section === 'settings' && <SettingsSection t={t} maxHeight={maxSection} />}
+                {section === 'input' && p.input && (
+                  <InputSection t={t} request={p.input} maxHeight={maxSection} onSubmit={p.onAnswer} />
+                )}
+                {section === 'identities' && (
+                  <IdentitiesSection
+                    t={t}
+                    url={p.certRequest?.url ?? p.url}
+                    request={p.certRequest}
+                    maxHeight={maxSection}
+                    onChanged={p.onIdentityChanged}
+                  />
+                )}
+              </Animated.View>
+            )}
+          </View>
+
+          {/* Collapsed, the whole circle is one big target. */}
+          {!open && (
+            <Pressable
+              style={StyleSheet.absoluteFill}
+              onPressIn={openNow}
+              accessibilityRole="button"
+              accessibilityLabel="Open navigator"
+            />
+          )}
+        </Animated.View>
+      </Animated.View>
+
+      {/* Toast layer: separate from the navigator so it stays visible even when the
+          navigator is tucked away while reading. Only the keyboard moves it. */}
+      <Animated.View style={[styles.anchor, { bottom: p.bottom }, liftStyle]} pointerEvents="box-none">
+        {/* Toast: rises out of the circle and stretches left; tap to dismiss. */}
+        <Animated.View
+          pointerEvents={p.toast ? 'auto' : 'none'}
+          style={[styles.toast, { backgroundColor: t.chrome }, toastStyle]}
+        >
+          <Animated.View style={[styles.toastRow, { width: W }, toastContentStyle]}>
+            <Pressable
+              onPress={p.onToastDismiss}
+              android_ripple={{ color: t.ripple }}
+              accessibilityRole="alert"
+              style={styles.toastMain}
+            >
+              <View style={[styles.toastIcon, { backgroundColor: t.surface }]}>
+                <Ionicons name="cloud-offline-outline" size={18} color={t.error} />
+              </View>
+              <View style={styles.flex}>
+                <Text numberOfLines={1} style={[styles.toastTitle, { color: t.fg }]}>
+                  {shownToast?.title}
+                </Text>
+                {!!shownToast?.detail && (
+                  <Text numberOfLines={1} style={[styles.toastDetail, { color: t.muted }]}>
+                    {shownToast.detail}
+                  </Text>
+                )}
+              </View>
+            </Pressable>
+            {shownToast?.retry && (
+              <Pressable
+                onPress={p.onToastRetry}
+                android_ripple={{ color: t.ripple, borderless: true }}
+                accessibilityRole="button"
+                style={styles.toastAction}
+              >
+                <Text style={[styles.toastActionText, { color: t.accent }]}>Retry</Text>
+              </Pressable>
+            )}
+          </Animated.View>
+        </Animated.View>
+      </Animated.View>
+    </>
+  );
+});
+
+function RoundButton({
+  t,
+  label,
+  active,
+  disabled,
+  onPress,
+  children,
+}: {
+  t: Theme;
+  label: string;
+  active: boolean;
+  disabled?: boolean;
+  onPress: () => void;
+  children: ReactNode;
+}) {
+  const [pressed, setPressed] = useState(false);
+  return (
+    <Pressable
+      onPress={onPress}
+      onPressIn={() => setPressed(true)}
+      onPressOut={() => setPressed(false)}
+      disabled={disabled}
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      accessibilityState={{ selected: active }}
+      hitSlop={4}
+      pressRetentionOffset={16}
+      android_ripple={{ color: t.ripple, borderless: true, radius: BTN / 2 }}
+    >
+      <Animated.View style={[styles.button, { transform: [{ scale: pressed ? 0.92 : 1 }] }, FADE]}>
+        <Highlight color={t.accentSoft} on={active} />
+        {children}
+      </Animated.View>
+    </Pressable>
+  );
+}
+
+/** Small icon button inside the address pill. */
+function PillButton({
+  t,
+  icon,
+  label,
+  disabled,
+  onPress,
+}: {
+  t: Theme;
+  icon: keyof typeof Ionicons.glyphMap;
+  label: string;
+  disabled?: boolean;
+  onPress: () => void;
+}) {
+  return (
+    <Pressable
+      onPress={onPress}
+      disabled={disabled}
+      hitSlop={4}
+      android_ripple={{ color: t.ripple, borderless: true, radius: 18 }}
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      style={styles.pillButton}
+    >
+      <Ionicons name={icon} size={19} color={t.muted} />
+    </Pressable>
+  );
+}
+
+/** Pre-coloured layer that fades in to mark the active control. */
+function Highlight({ color, on }: { color: Color; on: boolean }) {
+  return (
+    <Animated.View
+      pointerEvents="none"
+      style={[styles.highlight, { backgroundColor: color, opacity: on ? 1 : 0 }, FADE]}
+    />
+  );
+}
+
+const styles = StyleSheet.create({
+  // Real bounds matter: Android only dispatches touches to native views (switches,
+  // scroll views, text fields) inside their parents' bounds. A 0×0 anchor made the
+  // navigator's native controls dead while JS Pressables still worked. box-none
+  // lets touches outside the peel fall through to the page.
+  anchor: { position: 'absolute', left: 0, right: 0, top: 0 },
+  peel: {
+    position: 'absolute',
+    right: MARGIN,
+    bottom: 0,
+    overflow: 'hidden',
+    elevation: 10, // floats clearly above the page (no scrim behind it)
+    shadowColor: '#000',
+    shadowOpacity: 0.28,
+    shadowRadius: 18,
+    shadowOffset: { width: 0, height: 6 },
+  },
+  row: { position: 'absolute', top: 0, right: 0, height: ROW },
+  slot: { position: 'absolute', top: PAD },
+  button: {
+    width: BTN,
+    height: BTN,
+    borderRadius: BTN / 2,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  icon: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, alignItems: 'center', justifyContent: 'center' },
+  address: { position: 'absolute', top: PAD, right: PAD + BTN + PAD, height: BTN },
+  addressInner: { flex: 1, borderRadius: BTN / 2, overflow: 'hidden' },
+  focusRing: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, borderRadius: BTN / 2, borderWidth: 2 },
+  highlight: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, borderRadius: BTN / 2 },
+  input: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, paddingHorizontal: 18, fontSize: 15 },
+  displayRow: { flex: 1, flexDirection: 'row', alignItems: 'center', paddingRight: 4 },
+  display: {
+    flex: 1,
+    alignSelf: 'stretch',
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingLeft: 18,
+    paddingRight: 8,
+    gap: 8,
+  },
+  toast: {
+    position: 'absolute',
+    right: MARGIN,
+    bottom: COLLAPSED + 10,
+    height: TOAST_H,
+    borderRadius: TOAST_H / 2,
+    overflow: 'hidden',
+    elevation: 10,
+    shadowColor: '#000',
+    shadowOpacity: 0.28,
+    shadowRadius: 18,
+    shadowOffset: { width: 0, height: 6 },
+  },
+  toastRow: { position: 'absolute', top: 0, right: 0, bottom: 0, flexDirection: 'row', alignItems: 'center' },
+  toastMain: { flex: 1, alignSelf: 'stretch', flexDirection: 'row', alignItems: 'center', gap: 12, paddingLeft: 14 },
+  toastIcon: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },
+  toastTitle: { fontSize: 15, fontWeight: '500' },
+  toastDetail: { fontSize: 13, marginTop: 1 },
+  toastAction: { height: TOAST_H, paddingHorizontal: 18, justifyContent: 'center' },
+  toastActionText: { fontSize: 14, fontWeight: '500' },
+  flex: { flex: 1 },
+  pillButton: { width: 36, height: 36, alignItems: 'center', justifyContent: 'center' },
+  displayText: { flex: 1, fontSize: 15 },
+  sectionArea: { position: 'absolute', top: ROW, right: 0 },
+});
