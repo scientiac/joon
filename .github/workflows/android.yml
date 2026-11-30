@@ -130,7 +130,10 @@ jobs:
           JOON_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           JOON_KEY_ALIAS: joon
           JOON_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: ./gradlew bundleRelease --no-daemon
+        run: |
+          ./gradlew bundleRelease --no-daemon
+          VERSION=$(node -p "require('../app.json').expo.version")
+          cp app/build/outputs/bundle/release/app-release.aab "../joon-${VERSION}-${VERSION_CODE}.aab"
 
       - name: Verify signature and rename APK
         run: |
@@ -150,12 +153,13 @@ jobs:
           TRACK: ${{ vars.PLAY_TRACK || 'internal' }}
           STATUS: ${{ vars.PLAY_STATUS || 'completed' }}
         run: |
+          # Without the secret (e.g. the first upload, which Play wants by hand), the .aab
+          # is still kept as a build artifact.
           if [ -z "$PLAY_SERVICE_ACCOUNT_JSON" ]; then
-            echo "::error::No PLAY_SERVICE_ACCOUNT_JSON secret: can't upload to Google Play."; exit 1
+            echo "::warning::No PLAY_SERVICE_ACCOUNT_JSON secret: the .aab is in the build artifacts; upload it by hand."
+            exit 0
           fi
-          AAB=android/app/build/outputs/bundle/release/app-release.aab
-          VERSION=$(node -p "require('./app.json').expo.version")
-          cp "$AAB" "joon-${VERSION}-${VERSION_CODE}.aab"
+          AAB=$(ls joon-*.aab)
           # What's new: the commit message without the [play] marker and trailer lines.
           printf '%s\n' "$MESSAGE" | sed -e 's/\[play\]//g' -e '/^[A-Za-z-]*-[Bb]y:/d' \
             | sed -e 's/[[:space:]]*$//' | awk 'NF || p { print; p = NF }' > "$RUNNER_TEMP/notes.txt"
