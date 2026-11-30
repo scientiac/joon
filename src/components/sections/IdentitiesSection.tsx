@@ -7,6 +7,7 @@ import type { Theme } from '../../theme';
 import { displayUrl } from '../../url';
 import { Button, Card, M3Switch, Segmented } from '../m3';
 import { SectionHeader } from './SectionHeader';
+import { RETAIN } from '../m3';
 
 type Props = {
   t: Theme;
@@ -160,7 +161,12 @@ function IdentityRow({
   return (
     <View style={[styles.rowClip, { backgroundColor: inUse ? t.accentSoft : 'transparent' }]}>
       <View style={styles.row}>
-        <Pressable onPress={onToggleExpanded} android_ripple={{ color: t.ripple }} style={styles.rowMain}>
+        <Pressable
+          pressRetentionOffset={RETAIN}
+          onPress={onToggleExpanded}
+          android_ripple={{ color: t.ripple }}
+          style={styles.rowMain}
+        >
           <View style={[styles.avatar, { backgroundColor: inUse ? t.accent : t.primaryContainer }]}>
             <Text style={[styles.avatarText, { color: inUse ? t.onAccent : t.onPrimaryContainer }]}>
               {initials(identity.name)}
@@ -247,6 +253,7 @@ function SiteRow({
         {here && <Text style={[styles.siteHere, { color: t.accent }]}>Current page</Text>}
       </View>
       <Pressable
+        pressRetentionOffset={RETAIN}
         hitSlop={8}
         onPress={onRemove}
         android_ripple={{ color: t.ripple, borderless: true, radius: 18 }}

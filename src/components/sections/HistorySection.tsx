@@ -7,6 +7,7 @@ import type { Visit } from '../../history';
 import type { Theme } from '../../theme';
 import { displayUrl } from '../../url';
 import { SectionHeader } from './SectionHeader';
+import { RETAIN } from '../m3';
 
 type Props = {
   t: Theme;
@@ -55,6 +56,7 @@ export function HistorySection(props: Props) {
       {typed && (
         <View style={styles.goClip}>
           <Pressable
+            pressRetentionOffset={RETAIN}
             onPress={() => onGo(query)}
             android_ripple={{ color: t.ripple }}
             style={[styles.go, { backgroundColor: t.accentSoft }]}
@@ -92,7 +94,12 @@ export function HistorySection(props: Props) {
           <ListTab t={t} label="Bookmarks" active={list === 'bookmarks'} onPress={() => setList('bookmarks')} />
           <View style={styles.flex} />
           {list === 'recent' && items.length > 0 && (
-            <Pressable onPress={onClear} hitSlop={10} android_ripple={{ color: t.ripple, borderless: true }}>
+            <Pressable
+              pressRetentionOffset={RETAIN}
+              onPress={onClear}
+              hitSlop={10}
+              android_ripple={{ color: t.ripple, borderless: true }}
+            >
               <Text style={[styles.clear, { color: t.accent }]}>Clear</Text>
             </Pressable>
           )}
@@ -127,7 +134,12 @@ export function HistorySection(props: Props) {
             const { host, path } = displayUrl(v.url);
             return (
               <View style={styles.itemClip}>
-                <Pressable onPress={() => onPick(v.url)} android_ripple={{ color: t.ripple }} style={styles.item}>
+                <Pressable
+                  pressRetentionOffset={RETAIN}
+                  onPress={() => onPick(v.url)}
+                  android_ripple={{ color: t.ripple }}
+                  style={styles.item}
+                >
                   <Ionicons name={bookmark ? 'star' : 'time-outline'} size={20} color={bookmark ? t.accent : t.muted} />
                   <View style={styles.itemText}>
                     <Text numberOfLines={1} style={[styles.itemTitle, { color: t.fg }]}>
@@ -141,6 +153,7 @@ export function HistorySection(props: Props) {
                 </Pressable>
                 {bookmark && !typing && (
                   <Pressable
+                    pressRetentionOffset={RETAIN}
                     onPress={() => props.onRemoveBookmark(v.url)}
                     hitSlop={8}
                     android_ripple={{ color: t.ripple, borderless: true, radius: 18 }}
@@ -175,6 +188,7 @@ function Chip({
   return (
     <View style={[styles.chipClip, { borderColor: active ? 'transparent' : t.outline }]}>
       <Pressable
+        pressRetentionOffset={RETAIN}
         onPress={onPress}
         android_ripple={{ color: t.ripple }}
         accessibilityRole="button"
@@ -190,6 +204,7 @@ function Chip({
 function ListTab({ t, label, active, onPress }: { t: Theme; label: string; active: boolean; onPress: () => void }) {
   return (
     <Pressable
+      pressRetentionOffset={RETAIN}
       onPress={onPress}
       accessibilityRole="tab"
       accessibilityState={{ selected: active }}

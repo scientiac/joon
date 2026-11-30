@@ -4,6 +4,7 @@ import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { MAX_URL_BYTES, utf8Length } from '../../gemini';
 import type { Theme } from '../../theme';
 import { displayUrl, withoutQuery } from '../../url';
+import { RETAIN } from '../m3';
 
 export type InputRequest = { url: string; status: number; meta: string };
 
@@ -47,6 +48,7 @@ export function InputSection({ t, request, maxHeight, onSubmit }: Props) {
           </Text>
           <View style={[styles.sendClip, !canSend && styles.disabled]}>
             <Pressable
+              pressRetentionOffset={RETAIN}
               onPress={() => onSubmit(text)}
               disabled={!canSend}
               android_ripple={{ color: t.ripple }}

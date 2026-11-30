@@ -9,6 +9,14 @@ export type CachedPage = { url: string; status: number; meta: string; body: stri
 const MAX_BODY = 512 * 1024; // don't keep huge pages
 const MAX_MEMORY = 50;
 const memory = new Map<string, CachedPage>(); // insertion order = LRU order
+const pinned = new Set<string>(); // never evicted from memory (the home capsule)
+
+/** Keep `url` in memory for good (and warm it now): used for the home capsule. */
+export function pinCached(url: string) {
+  pinned.clear();
+  pinned.add(url);
+  void getCached(url);
+}
 const dir = new Directory(Paths.cache, 'pages');
 
 // djb2: short, stable file names from URLs
@@ -21,7 +29,14 @@ function key(url: string): string {
 function remember(page: CachedPage) {
   memory.delete(page.url);
   memory.set(page.url, page);
-  if (memory.size > MAX_MEMORY) memory.delete(memory.keys().next().value!);
+  if (memory.size > MAX_MEMORY) {
+    for (const key of memory.keys()) {
+      if (!pinned.has(key)) {
+        memory.delete(key);
+        break;
+      }
+    }
+  }
 }
 
 /** Only successful text pages are worth keeping. */

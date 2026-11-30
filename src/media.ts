@@ -8,6 +8,13 @@ export type MediaKind = 'image' | 'audio';
 
 /** Guess from the link alone, so media links get their own UI before anything is fetched. */
 export function mediaKindOf(url: string): MediaKind | null {
+  if (url.startsWith('gopher://')) {
+    // Gopher says what an item is in its type: g/I/p images, s sound.
+    const type = parse(url).path.charAt(1);
+    if (type === 'g' || type === 'I' || type === 'p') return 'image';
+    if (type === 's') return 'audio';
+    return null;
+  }
   if (!url.startsWith('gemini://')) return null;
   const path = parse(url).path;
   if (IMAGE_EXT.test(path)) return 'image';

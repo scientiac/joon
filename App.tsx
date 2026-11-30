@@ -36,13 +36,14 @@ import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-cont
 import { GemView, type FileLine, type Find } from './src/components/GemView';
 import { LinkMenu, type LinkTarget } from './src/components/LinkMenu';
 import { ImageViewer, type MediaState } from './src/components/media';
-import { COLLAPSED, Navigator, type Section, type Toast } from './src/components/Navigator';
+import { COLLAPSED, Navigator, PHASE_MS, type Section, type Toast } from './src/components/Navigator';
 import { describeError, describeStatus } from './src/errors';
 import type { InputRequest } from './src/components/sections/InputSection';
 import type { TabInfo } from './src/components/sections/TabsSection';
 import type { CertWarning } from './src/components/sections/TrustSection';
 import { hasAnsi } from './src/ansi';
 import { useBookmarks } from './src/bookmarks';
+import { fetchAny, GOPHER_MENU, isBrowsable, parseGopherMenu } from './src/protocols';
 import { CertChanged, trustCert } from './src/tofu';
 import { fontAssets } from './src/fonts';
 import { addressTarget, fetchGemini, resolveUrl, type GeminiResponse } from './src/gemini';
@@ -51,9 +52,9 @@ import { useHistory } from './src/history';
 import { IdentitiesProvider, useIdentities } from './src/identities';
 import { log } from './src/log';
 import { SettingsProvider, useSettings } from './src/settings';
-import { ThemeProvider, useEnterSite, usePreviewColors, useTheme } from './src/theme';
+import { ThemeProvider, useEnterSite, usePreviewColors, useTheme, useThemeFor } from './src/theme';
 import { dataUri, mediaKindOf } from './src/media';
-import { ago, getCached, putCached } from './src/pageCache';
+import { ago, getCached, pinCached, putCached } from './src/pageCache';
 import { displayUrl, fileName, isInternal, WELCOME_URL, withoutQuery } from './src/url';
 
 const EASE_OUT = Easing.bezier(0.23, 1, 0.32, 1);
@@ -71,9 +72,13 @@ function rubberband(overshoot: number, dimension: number) {
 }
 
 /** The page on screen. Requests (1x input, 6x identity) never replace it. */
-type Page = { id: number; url: string; restoreY?: number; cached?: { at: number; offline: boolean } } & (
-  { state: 'error'; message: string } | { state: 'done'; res: GeminiResponse }
-);
+type Page = {
+  id: number;
+  url: string;
+  restoreY?: number;
+  cached?: { at: number; offline: boolean };
+  noFade?: boolean; // arrived by a tab slide: it was already visible beside the page, so no fade-in
+} & ({ state: 'error'; message: string } | { state: 'done'; res: GeminiResponse });
 /**
  * Back/forward entries. In memory they keep the whole page (instant, no refetch);
  * restored from a saved session they're just URL + scroll, and their page comes
@@ -161,6 +166,7 @@ function linesFor(page: Page | null): Line[] {
     return [{ kind: 'heading', level: 2, text: title }, ...(detail ? [{ kind: 'quote' as const, text: detail }] : [])];
   }
   const mime = meta.toLowerCase();
+  if (mime === GOPHER_MENU) return parseGopherMenu(body);
   if (mime === '' || mime.startsWith('text/gemini')) {
     return parseGemtext(body).map((l) => (l.kind === 'link' ? { ...l, href: resolveUrl(l.url, page.url) } : l));
   }
@@ -186,6 +192,8 @@ function Browser({ home }: { home: string }) {
   const [back, setBack] = useState<Entry[]>([]);
   const [forward, setForward] = useState<Entry[]>([]);
   const [page, setPage] = useState<Page | null>(null);
+  // The previous page stays on top, untouched, until the new one is drawn in place.
+  const [outgoing, setOutgoing] = useState<Page | null>(null);
   const [loadingUrl, setLoadingUrl] = useState<string | null>(home);
   const [refreshing, setRefreshing] = useState(false);
   const [input, setInput] = useState<InputRequest | null>(null);
@@ -210,8 +218,11 @@ function Browser({ home }: { home: string }) {
     if (toast) showNavRef.current();
   }, [toast]);
   const reqId = useRef(0);
+  const neighbourPagesRef = useRef<Record<string, Page>>({});
   const openRef = useRef(false);
   openRef.current = open;
+  const sectionRef = useRef<Section>('none');
+  sectionRef.current = section;
   const pageRef = useRef<Page | null>(null);
   pageRef.current = page;
   const closeOnSuccess = useRef(false);
@@ -268,6 +279,7 @@ function Browser({ home }: { home: string }) {
   const enterSite = useEnterSite();
   const show = useCallback(
     (next: Page, mode: LoadMode, instant?: boolean) => {
+      if (instant) next = { ...next, noFade: true };
       // With site colours on, a different capsule cross-fades into its own palette
       // (unless `instant`: a tab slide is its own transition).
       enterSite(
@@ -281,6 +293,9 @@ function Browser({ home }: { home: string }) {
             setForward([]); // a new page ends the forward trail, like any browser
           }
           if (mode === 'reload' && next.restoreY === undefined) next = { ...next, restoreY: scrollY }; // stay put
+          // Keep the current page on screen until the new one reports it's drawn
+          // (tab slides already show the new page beside it, so they skip this).
+          setOutgoing(!instant && current && current.id !== next.id ? current : null);
           setPage(next);
           setMedia({});
           lastY.set(next.restoreY ?? 0);
@@ -302,13 +317,14 @@ function Browser({ home }: { home: string }) {
         setCertRequest(null);
         const res: GeminiResponse = { url, status: 20, meta: 'text/x-joon', body: '' };
         show({ id, url, state: 'done', res }, mode, instant);
+        setRefreshing(false);
         return;
       }
       setLoadingUrl(url);
       setInput(null);
       setCertRequest(null);
       try {
-        const res = await fetchGemini(url, clientCertFor);
+        const res = await fetchAny(url, clientCertFor);
         if (id !== reqId.current) return;
         // Requests keep the current page on screen and ask inside the navigator.
         if (res.status >= 10 && res.status < 20) {
@@ -333,6 +349,8 @@ function Browser({ home }: { home: string }) {
             if (res.meta === '' || res.meta.startsWith('text/gemini')) {
               const heading = parseGemtext(res.body).find((l) => l.kind === 'heading');
               addVisit(res.url, heading?.kind === 'heading' ? heading.text : displayUrl(res.url).host);
+            } else if (!res.url.startsWith('gemini:') && (res.meta === GOPHER_MENU || res.meta === 'text/plain')) {
+              addVisit(res.url, displayUrl(res.url).host); // gopher menus and finger replies
             }
           }
         }
@@ -382,6 +400,21 @@ function Browser({ home }: { home: string }) {
     setCertWarning(null);
   }, []);
 
+  /**
+   * Anything that changes the page waits for the navigator to finish folding into
+   * its circle first, so layout never shifts under an animation in progress.
+   */
+  const collapseThen = useCallback(
+    (action: () => void) => {
+      const wasOpen = openRef.current;
+      const hadSection = sectionRef.current !== 'none';
+      close();
+      if (wasOpen) setTimeout(action, hadSection ? PHASE_MS + COLLAPSE_MS : COLLAPSE_MS);
+      else action();
+    },
+    [close],
+  );
+
   /** Image and audio links: tap to preview / play in place, tap again to put away (as Lagrange does). */
   const toggleMedia = useCallback(
     async (url: string) => {
@@ -393,7 +426,7 @@ function Browser({ home }: { home: string }) {
       }
       setMedia((m) => ({ ...m, [url]: { state: 'loading' } }));
       try {
-        const res = await fetchGemini(url, clientCertFor);
+        const res = await fetchAny(url, clientCertFor);
         const mime = res.meta.toLowerCase();
         if (res.status >= 20 && res.status < 30 && res.bodyBase64 && mime.startsWith('image/')) {
           setMedia((m) => ({ ...m, [url]: { state: 'image', uri: dataUri(res.bodyBase64!, res.meta) } }));
@@ -420,20 +453,22 @@ function Browser({ home }: { home: string }) {
   const navigate = useCallback(
     (href: string) => {
       const target = resolveUrl(href, pageUrl);
-      if (!target.startsWith('gemini://')) {
-        Linking.openURL(target).catch(() => {});
+      if (!isBrowsable(target)) {
+        Linking.openURL(target).catch(() => {}); // http, mailto…: the system handles those
         return;
       }
       // Read `open` from a ref: depending on it would re-render the whole page
       // every time the navigator opens, delaying the animation.
       if (mediaKindOf(target) && !openRef.current) return void toggleMedia(target);
-      close();
-      load(target);
+      collapseThen(() => load(target));
     },
-    [pageUrl, load, close, toggleMedia],
+    [pageUrl, load, collapseThen, toggleMedia],
   );
 
-  const linkMenu = useCallback((href: string, label: string) => setMenu({ href, label }), []);
+  const linkMenu = useCallback(
+    (href: string, label: string, at: { x: number; y: number }) => setMenu({ href, label, at }),
+    [],
+  );
 
   const saveBytes = useCallback(async (name: string, base64: string, mime: string) => {
     try {
@@ -467,12 +502,16 @@ function Browser({ home }: { home: string }) {
       if (id !== reqId.current) return;
       if (saved) {
         const res: GeminiResponse = { url: saved.url, status: saved.status, meta: saved.meta, body: saved.body };
-        return show({ id, url: saved.url, state: 'done', res, restoreY: entry.scrollY }, 'back', instant);
+        show({ id, url: saved.url, state: 'done', res, restoreY: entry.scrollY }, 'back', instant);
+        if (entry.url === settings.home) revalidateRef.current(entry.url, id); // home: refresh quietly
+        return;
       }
       load(entry.url, 'back', instant);
     },
     [show, load],
   );
+
+  const revalidateRef = useRef<(url: string, id: number) => void>(() => {});
 
   const goBack = useCallback(() => {
     const entry = back[back.length - 1];
@@ -491,33 +530,65 @@ function Browser({ home }: { home: string }) {
     const entry = forward[forward.length - 1];
     const current = pageRef.current;
     if (!entry) return;
-    close();
-    reqId.current++;
-    setLoadingUrl(null);
-    setForward((f) => f.slice(0, -1));
-    const scrollY = lastY.get();
-    if (current) setBack((b) => [...b, { url: current.url, page: current, scrollY }]);
-    openEntry(entry);
-  }, [forward, lastY, close]); // eslint-disable-line react-hooks/exhaustive-deps
+    collapseThen(() => {
+      reqId.current++;
+      setLoadingUrl(null);
+      setForward((f) => f.slice(0, -1));
+      const scrollY = lastY.get();
+      if (current) setBack((b) => [...b, { url: current.url, page: current, scrollY }]);
+      openEntry(entry);
+    });
+  }, [forward, lastY, collapseThen]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const goHome = useCallback(() => {
-    close();
-    load(home);
-  }, [close, load, home]);
+  // The home capsule is visited over and over: it's pinned in memory, shown instantly
+  // from cache, then quietly refreshed. If the fresh copy differs, the page updates
+  // in place (same scroll position, no reload flash).
+  useEffect(() => {
+    if (settings.home) pinCached(settings.home);
+  }, [settings.home]);
+  const revalidate = useCallback(
+    async (url: string, id: number) => {
+      try {
+        const fresh = await fetchAny(url, clientCertFor);
+        if (fresh.status < 20 || fresh.status >= 30) return;
+        putCached(fresh);
+        setPage((p) =>
+          p && p.id === id && p.state === 'done' && p.res.body !== fresh.body
+            ? { ...p, res: fresh, cached: undefined }
+            : p,
+        );
+      } catch {
+        // offline: the cached copy stays
+      }
+    },
+    [clientCertFor],
+  );
+  const openHome = useCallback(async () => {
+    const saved = isInternal(home) ? null : await getCached(home);
+    if (!saved) return load(home);
+    const id = ++reqId.current;
+    setLoadingUrl(null);
+    const res: GeminiResponse = { url: saved.url, status: saved.status, meta: saved.meta, body: saved.body };
+    show({ id, url: home, state: 'done', res }, 'push');
+    revalidate(home, id);
+  }, [home, load, show, revalidate]);
+  const goHome = useCallback(() => collapseThen(openHome), [collapseThen, openHome]);
+  revalidateRef.current = revalidate;
 
   /** History opens the saved copy instantly when there is one (pull to refresh for a fresh one). */
   const openFromHistory = useCallback(
     async (url: string) => {
       const saved = await getCached(url);
       if (!saved) return navigate(url);
-      close();
       const res: GeminiResponse = { url: saved.url, status: saved.status, meta: saved.meta, body: saved.body };
-      show(
-        { id: ++reqId.current, url: saved.url, state: 'done', res, cached: { at: saved.at, offline: false } },
-        'push',
+      collapseThen(() =>
+        show(
+          { id: ++reqId.current, url: saved.url, state: 'done', res, cached: { at: saved.at, offline: false } },
+          'push',
+        ),
       );
     },
-    [navigate, close, show],
+    [navigate, collapseThen, show],
   );
 
   const reload = useCallback(() => {
@@ -547,27 +618,45 @@ function Browser({ home }: { home: string }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Android back: close the open section, then the navigator, then go back a page.
+  // Android back, in order: link menu, image viewer, then the navigator (back only
+  // folds it, never also goes back a page), then the previous page. Registered once
+  // and reading live values through a ref, so a press right after opening the
+  // navigator can't see stale "closed" state.
+  // A back press arriving right after a touch closed the navigator belongs to that
+  // same gesture (edge-swipe back starts as a touch): it's already handled.
+  const touchClosedAt = useRef(0);
+  const touchClose = useCallback(() => {
+    touchClosedAt.current = Date.now();
+    close();
+  }, [close]);
+  const backRef = useRef<() => boolean>(() => false);
+  backRef.current = () => {
+    if (Date.now() - touchClosedAt.current < 500) return true;
+    if (menu) return (setMenu(null), true);
+    if (viewer) return (setViewer(null), true);
+    if (openRef.current || section !== 'none') return (close(), true);
+    return goBack();
+  };
   useEffect(() => {
-    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
-      if (menu) {
-        setMenu(null);
-        return true;
-      }
-      if (viewer) {
-        setViewer(null);
-        return true;
-      }
-      if (section !== 'none' || open) {
-        close();
-        return true;
-      }
-      return goBack();
-    });
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => backRef.current());
     return () => sub.remove();
-  }, [menu, viewer, section, open, close, goBack]);
+  }, []);
 
   const lines = useMemo(() => linesFor(page), [page]);
+  const outgoingLines = useMemo(() => linesFor(outgoing), [outgoing]);
+
+  // The empty page opens with the navigator expanded (identity · address · settings),
+  // nothing focused, so you can choose what to do: new tabs, first launch, or however
+  // you got there.
+  useEffect(() => {
+    if (!page || !isInternal(page.url)) return;
+    const timer = setTimeout(() => {
+      showNav();
+      setOpen(true);
+    }, 120); // after the page settles in
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [page?.id]);
 
   // First page on screen (restored session, cache, network or the welcome page):
   // let it paint one frame, then fade the native splash away over it.
@@ -692,8 +781,10 @@ function Browser({ home }: { home: string }) {
       setActiveTab(target.id);
       setBack(target.back);
       setForward(target.forward);
-      if (!target.page) setPage(null); // never show the old tab's page while the new one loads
-      openEntry({ url: target.url, scrollY: target.scrollY, page: target.page ?? undefined }, true);
+      // Reuse the exact page the neighbour panel was showing, so the hand-off is invisible.
+      const shown = target.page ?? neighbourPagesRef.current[target.url];
+      if (!shown) setPage(null); // never show the old tab's page while the new one loads
+      openEntry({ url: target.url, scrollY: target.scrollY, page: shown ?? undefined }, true);
     },
     [close, openEntry],
   );
@@ -701,20 +792,24 @@ function Browser({ home }: { home: string }) {
   const commitSelect = useCallback(
     (id: number) => {
       if (id === activeTab) return close();
-      const list_ = snapshotTabs();
-      const target = list_.find((tab) => tab.id === id);
-      if (target) activate(target, list_);
+      const snap = snapshotTabs();
+      const target = snap.find((tab) => tab.id === id);
+      if (!target) return;
+      // An unused empty tab disappears once you switch from it to a page with content.
+      const old = snap.find((tab) => tab.id === activeTab);
+      const unused = old && isInternal(old.url) && !old.back.length && !old.forward.length && !isInternal(target.url);
+      activate(target, unused ? snap.filter((tab) => tab.id !== activeTab) : snap);
     },
     [activeTab, snapshotTabs, activate, close],
   );
 
   const commitNew = useCallback(
-    (url?: string) => {
+    (url?: string, preloaded?: Page) => {
       const fresh: TabState = {
         id: nextTabId.current++,
         url: url ?? home,
         title: '',
-        page: null,
+        page: preloaded ?? null,
         back: [],
         forward: [],
         scrollY: 0,
@@ -756,25 +851,79 @@ function Browser({ home }: { home: string }) {
   const [jump, setJump] = useState<{ info: TabInfo; side: 1 | -1 } | null>(null);
   const sliding = useRef(false);
   const tabIndex = tabs.findIndex((tab) => tab.id === activeTab);
+  // Past the last tab there's always a new one waiting (unless this tab is itself
+  // an empty new tab): swiping left from the end creates it.
+  const currentIsEmpty = !!page && isInternal(page.url) && !back.length && !forward.length;
+  const newTabInfo: TabInfo = { id: -2, url: newTabUrl, title: isInternal(newTabUrl) ? 'New tab' : '' };
+  const canCreate = tabIndex === tabs.length - 1 && !currentIsEmpty;
   const leftPeek = jump?.side === -1 ? jump.info : tabInfos[tabIndex - 1];
-  const rightPeek = jump?.side === 1 ? jump.info : tabInfos[tabIndex + 1];
+  const rightPeek = jump?.side === 1 ? jump.info : (tabInfos[tabIndex + 1] ?? (canCreate ? newTabInfo : undefined));
   useEffect(() => {
     hasPrev.set(tabIndex > 0 ? 1 : 0);
-    hasNext.set(tabIndex < tabs.length - 1 ? 1 : 0);
-  }, [tabIndex, tabs.length, hasPrev, hasNext]);
+    hasNext.set(tabIndex < tabs.length - 1 || canCreate ? 1 : 0);
+  }, [tabIndex, tabs.length, canCreate, hasPrev, hasNext]);
 
-  // Once the new tab's page (or its blank loading state) is in, put the strip back at rest.
-  useEffect(() => {
+  // Put the strip back at rest only once the incoming page is on screen at its final
+  // scroll position: the panel that slid in and the real page are then identical, so
+  // the swap is invisible. (Fallback in case a page never reports ready.)
+  const settleStrip = useCallback(() => {
     if (!sliding.current) return;
     sliding.current = false;
-    pageX.set(0);
-    setJump(null);
-  }, [activeTab, page?.id, pageX]);
+    // "Ready" fires right after React commits; give Android two frames to actually
+    // draw the page before the strip moves, or one frame would show nothing there.
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() => {
+        pageX.set(0);
+        setJump(null);
+      }),
+    );
+  }, [pageX]);
+  const onMainReady = useCallback(() => {
+    settleStrip();
+    requestAnimationFrame(() => requestAnimationFrame(() => setOutgoing(null)));
+  }, [settleStrip]);
+  const startSettling = useCallback(() => {
+    sliding.current = true;
+    setTimeout(settleStrip, 900);
+  }, [settleStrip]);
+
+  // The real neighbouring pages (for the panels beside this one): from memory, the
+  // page cache, or the built-in empty page.
+  const [neighbourPages, setNeighbourPages] = useState<Record<string, Page>>({});
+  const neighbourUrls = [leftPeek?.url, rightPeek?.url].filter(Boolean) as string[];
+  useEffect(() => {
+    let alive = true;
+    for (const url of neighbourUrls) {
+      if (neighbourPages[url]) continue;
+      const inMemory = tabs.find((tab) => tab.url === url && tab.page)?.page;
+      if (inMemory) {
+        setNeighbourPages((m) => ({ ...m, [url]: inMemory }));
+      } else if (isInternal(url)) {
+        const res: GeminiResponse = { url, status: 20, meta: 'text/x-joon', body: '' };
+        setNeighbourPages((m) => ({ ...m, [url]: { id: -1, url, state: 'done', res } }));
+      } else {
+        getCached(url).then((saved) => {
+          if (!alive || !saved) return;
+          const res: GeminiResponse = { url: saved.url, status: saved.status, meta: saved.meta, body: saved.body };
+          setNeighbourPages((m) => ({ ...m, [url]: { id: -1, url, state: 'done', res } }));
+        });
+      }
+    }
+    return () => {
+      alive = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [neighbourUrls.join('|'), tabs]);
+  const neighbourScroll = (info: TabInfo) => tabs.find((tab) => tab.id === info.id)?.scrollY ?? 0;
+  neighbourPagesRef.current = neighbourPages;
+  // Live tab state first (it reflects reloads and navigation), then the loaded copy.
+  const neighbourPage = (info: TabInfo) => tabs.find((tab) => tab.id === info.id)?.page ?? neighbourPages[info.url];
 
   /** Fold the navigator, slide the strip toward `side`, then run `commit` (the actual switch). */
   const slide = useCallback(
     (side: 1 | -1, info: TabInfo | null, commit: () => void) => {
       const wasOpen = openRef.current;
+      const hadSection = sectionRef.current !== 'none';
       close();
       if (info) setJump({ info, side });
       const go = () => {
@@ -788,34 +937,50 @@ function Browser({ home }: { home: string }) {
           ),
         );
       };
-      if (wasOpen) setTimeout(go, COLLAPSE_MS);
+      if (wasOpen)
+        setTimeout(go, hadSection ? PHASE_MS + COLLAPSE_MS : COLLAPSE_MS); // both phases
       else go();
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [close, pageX, screenW],
   );
   const finishSlide = (commit: () => void) => {
-    sliding.current = true;
+    startSettling();
     commit();
   };
 
+  /** The page a tab will show, ready before any slide starts (memory, empty page, or cache). */
+  const preload = useCallback(async (url: string, inMemory?: Page | null): Promise<Page | undefined> => {
+    let found: Page | undefined = inMemory ?? neighbourPagesRef.current[url];
+    if (!found && isInternal(url)) {
+      found = { id: -1, url, state: 'done', res: { url, status: 20, meta: 'text/x-joon', body: '' } };
+    } else if (!found) {
+      const saved = await getCached(url);
+      if (saved) {
+        const res: GeminiResponse = { url: saved.url, status: saved.status, meta: saved.meta, body: saved.body };
+        found = { id: -1, url, state: 'done', res };
+      }
+    }
+    if (found && !inMemory) setNeighbourPages((m) => ({ ...m, [url]: found! }));
+    return found;
+  }, []);
+
   const selectTab = useCallback(
-    (id: number) => {
+    async (id: number) => {
       const target = tabs.findIndex((tab) => tab.id === id);
       if (id === activeTab || target < 0) return close();
+      await preload(tabs[target].url, tabs[target].page);
       slide(target > tabIndex ? 1 : -1, tabInfos[target], () => commitSelect(id));
     },
-    [tabs, activeTab, tabIndex, tabInfos, slide, commitSelect, close],
+    [tabs, activeTab, tabIndex, tabInfos, slide, commitSelect, close, preload],
   );
   const newTab = useCallback(
-    (url?: string) => {
+    async (url?: string) => {
       const target = url ?? newTabUrl;
-      slide(1, { id: -1, url: target, title: isInternal(target) ? 'New tab' : '' }, () => {
-        commitNew(target);
-        if (isInternal(target)) setTimeout(() => openSection('history'), 120); // after the page settles
-      });
+      const ready = await preload(target);
+      slide(1, { id: -1, url: target, title: isInternal(target) ? 'New tab' : '' }, () => commitNew(target, ready));
     },
-    [slide, commitNew, newTabUrl, openSection],
+    [slide, commitNew, newTabUrl, preload],
   );
   const closeTab = useCallback(
     (id: number) => {
@@ -832,9 +997,20 @@ function Browser({ home }: { home: string }) {
   const switchByRef = useRef<(dir: 1 | -1) => void>(() => {});
   switchByRef.current = (dir) => {
     const target = tabs[tabIndex + dir];
-    sliding.current = true;
-    if (target) commitSelect(target.id);
-    else pageX.set(0);
+    // Pin the panel that's on screen to the tab it shows. Once the switch commits, that
+    // side's "next tab" changes, and without the pin the visible panel would re-render as
+    // a different tab until the strip snaps back: the flash. (The tab list already did this.)
+    if (target) {
+      setJump({ info: tabInfos[tabIndex + dir], side: dir });
+      startSettling();
+      commitSelect(target.id);
+    } else if (dir === 1 && canCreate) {
+      setJump({ info: newTabInfo, side: 1 });
+      startSettling();
+      commitNew(newTabUrl, neighbourPage(newTabInfo)); // the page that slid in becomes the new tab
+    } else {
+      pageX.set(0);
+    }
   };
   const switchBy = useCallback((dir: 1 | -1) => switchByRef.current(dir), []);
   const pan = usePanGesture({
@@ -874,9 +1050,8 @@ function Browser({ home }: { home: string }) {
     if (!certWarning) return;
     const { host, fingerprint, expires, url } = certWarning;
     await trustCert(host, fingerprint, expires);
-    close();
-    load(url);
-  }, [certWarning, close, load]);
+    collapseThen(() => load(url));
+  }, [certWarning, collapseThen, load]);
   const pageHost = useMemo(() => displayUrl(pageUrl).host, [pageUrl]);
 
   // Which identity this page is shown to (recomputed when identities change).
@@ -907,18 +1082,16 @@ function Browser({ home }: { home: string }) {
     (text: string) => {
       if (!input) return;
       const url = `${withoutQuery(input.url)}?${encodeURIComponent(text)}`;
-      close();
-      load(url);
+      collapseThen(() => load(url));
     },
-    [input, close, load],
+    [input, collapseThen, load],
   );
   const submitAddress = useCallback(
     (text: string) => {
       if (!text.trim()) return;
-      close();
-      load(addressTarget(text, settings.searchEngine).url);
+      collapseThen(() => load(addressTarget(text, settings.searchEngine).url));
     },
-    [close, load, settings.searchEngine],
+    [collapseThen, load, settings.searchEngine],
   );
   const openNav = useCallback(() => {
     showNav();
@@ -928,8 +1101,8 @@ function Browser({ home }: { home: string }) {
   const retryToast = useCallback(() => {
     if (!toast) return;
     setToast(null);
-    load(toast.url);
-  }, [toast, load]);
+    collapseThen(() => load(toast.url));
+  }, [toast, collapseThen, load]);
   const dismissToast = useCallback(() => setToast(null), []);
   const toggleSection = useCallback((s: Section) => {
     if (s !== 'history') Keyboard.dismiss();
@@ -951,11 +1124,7 @@ function Browser({ home }: { home: string }) {
           <Animated.View style={[styles.root, stripStyle]}>
             {/* Old page dims while the next loads; the new one fades in. */}
             <Animated.View style={[styles.root, { opacity: dimmed ? 0.45 : 1, ...dimTransition(reduced) }]}>
-              <Animated.View
-                key={page?.id ?? 0}
-                entering={reduced ? undefined : FadeIn.duration(220)}
-                style={styles.root}
-              >
+              <Animated.View key={page?.id ?? 0} style={styles.root}>
                 <GemView
                   ref={list}
                   lines={lines}
@@ -973,13 +1142,60 @@ function Browser({ home }: { home: string }) {
                   refreshing={refreshing}
                   onRefresh={reload}
                   restoreY={page?.restoreY}
+                  canRefresh={!!page && !isInternal(page.url)}
                   find={find}
+                  onReady={onMainReady}
                 />
               </Animated.View>
+              {outgoing && (
+                <Animated.View key={outgoing.id} pointerEvents="none" style={StyleSheet.absoluteFill}>
+                  <GemView
+                    lines={outgoingLines}
+                    t={t}
+                    pageHost={displayUrl(outgoing.url).host}
+                    visited={visited}
+                    media={NO_MEDIA}
+                    onMedia={noop}
+                    onView={noop}
+                    onLink={noop}
+                    onLinkMenu={noop}
+                    onSaveFile={noop}
+                    refreshing={false}
+                    onRefresh={noop}
+                    canRefresh={false}
+                    restoreY={outgoing.restoreY}
+                    contentStyle={contentStyle}
+                  />
+                </Animated.View>
+              )}
             </Animated.View>
           </Animated.View>
-          {leftPeek && <TabPeek info={leftPeek} side={-1} x={pageX} width={screenW} />}
-          {rightPeek && <TabPeek info={rightPeek} side={1} x={pageX} width={screenW} />}
+          {leftPeek && (
+            <Neighbour
+              key={`${leftPeek.id}:${leftPeek.url}`} // a panel never turns into another tab while visible
+              info={leftPeek}
+              page={neighbourPage(leftPeek)}
+              scrollY={neighbourScroll(leftPeek)}
+              side={-1}
+              x={pageX}
+              width={screenW}
+              visited={visited}
+              contentStyle={contentStyle}
+            />
+          )}
+          {rightPeek && (
+            <Neighbour
+              key={`${rightPeek.id}:${rightPeek.url}`} // a panel never turns into another tab while visible
+              info={rightPeek}
+              page={neighbourPage(rightPeek)}
+              scrollY={neighbourScroll(rightPeek)}
+              side={1}
+              x={pageX}
+              width={screenW}
+              visited={visited}
+              contentStyle={contentStyle}
+            />
+          )}
         </View>
       </GestureDetector>
 
@@ -996,6 +1212,7 @@ function Browser({ home }: { home: string }) {
         onAnswer={answer}
         onOpen={openNav}
         onClose={close}
+        onTouchClose={touchClose}
         onSection={toggleSection}
         onSubmit={submitAddress}
         onNavigate={openFromHistory}
@@ -1031,10 +1248,9 @@ function Browser({ home }: { home: string }) {
         <LinkMenu
           t={t}
           target={menu}
-          bottom={insets.bottom + COLLAPSED + 24}
           bookmarked={bookmarks.urls.has(menu.href)}
-          onNewTab={menu.href.startsWith('gemini://') ? () => newTab(menu.href) : undefined}
-          onBookmark={menu.href.startsWith('gemini://') ? () => bookmarks.toggle(menu.href, menu.label) : undefined}
+          onNewTab={isBrowsable(menu.href) ? () => newTab(menu.href) : undefined}
+          onBookmark={isBrowsable(menu.href) ? () => bookmarks.toggle(menu.href, menu.label) : undefined}
           onCopy={() => Clipboard.setStringAsync(menu.href)}
           onShare={() => Share.share({ message: menu.href })}
           onClose={() => setMenu(null)}
@@ -1046,6 +1262,61 @@ function Browser({ home }: { home: string }) {
   );
 }
 
+const noop = () => {};
+const NO_MEDIA = {};
+
+/**
+ * The real neighbouring tab, rendered just off-screen beside the page (in its own
+ * colours, at its own scroll position), so a swipe reveals exactly what you'll get.
+ * Falls back to a placeholder only for tabs with nothing in memory or the cache.
+ */
+function Neighbour({
+  info,
+  page,
+  scrollY,
+  side,
+  x,
+  width,
+  visited,
+  contentStyle,
+}: {
+  info: TabInfo;
+  page?: Page;
+  scrollY: number;
+  side: 1 | -1;
+  x: SharedValue<number>;
+  width: number;
+  visited: Set<string>;
+  contentStyle: object;
+}) {
+  const themeFor = useThemeFor();
+  const nt = themeFor(info.url);
+  const lines = useMemo(() => linesFor(page ?? null), [page]);
+  const style = useAnimatedStyle(() => ({ transform: [{ translateX: x.get() + side * width }] }));
+  if (!page) return <TabPeek info={info} side={side} x={x} width={width} />;
+  return (
+    <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, { backgroundColor: nt.bg }, style]}>
+      <GemView
+        lines={lines}
+        t={nt}
+        pageHost={displayUrl(info.url).host}
+        visited={visited}
+        media={NO_MEDIA}
+        onMedia={noop}
+        onView={noop}
+        onLink={noop}
+        onLinkMenu={noop}
+        onSaveFile={noop}
+        refreshing={false}
+        onRefresh={noop}
+        canRefresh={false}
+        restoreY={scrollY || undefined}
+        contentStyle={contentStyle}
+      />
+    </Animated.View>
+  );
+}
+
 /**
  * The neighbouring tab, waiting just off-screen beside the page. It moves with the
  * page strip and is painted in the colours that tab will have, so the hand-off is seamless.
@@ -1053,7 +1324,8 @@ function Browser({ home }: { home: string }) {
 function TabPeek({ info, side, x, width }: { info: TabInfo; side: 1 | -1; x: SharedValue<number>; width: number }) {
   const preview = usePreviewColors();
   const c = preview(info.url);
-  const { host } = displayUrl(info.url);
+  const empty = info.url.startsWith('about:');
+  const host = empty ? 'Empty page' : displayUrl(info.url).host;
   const style = useAnimatedStyle(() => ({ transform: [{ translateX: x.get() + side * width }] }));
   return (
     <Animated.View
@@ -1061,7 +1333,9 @@ function TabPeek({ info, side, x, width }: { info: TabInfo; side: 1 | -1; x: Sha
       style={[StyleSheet.absoluteFill, styles.peek, { backgroundColor: c.bg }, style]}
     >
       <View style={[styles.peekTile, { backgroundColor: c.primaryContainer }]}>
-        <Text style={[styles.peekInitial, { color: c.onPrimaryContainer }]}>{host.charAt(0).toUpperCase() || '+'}</Text>
+        <Text style={[styles.peekInitial, { color: c.onPrimaryContainer }]}>
+          {empty ? 'N' : host.charAt(0).toUpperCase() || '·'}
+        </Text>
       </View>
       <Text numberOfLines={2} style={[styles.peekTitle, { color: c.fg }]}>
         {info.title || host}

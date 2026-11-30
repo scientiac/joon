@@ -1,9 +1,11 @@
 import Ionicons from '@expo/vector-icons/Ionicons';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Animated, { FadeIn, FadeOut } from 'react-native-reanimated';
 import type { Theme } from '../theme';
+import { RETAIN } from './m3';
 
-export type LinkTarget = { href: string; label: string };
+export type LinkTarget = { href: string; label: string; at: { x: number; y: number } };
 
 type Action = { icon: keyof typeof Ionicons.glyphMap; label: string; onPress: () => void };
 
@@ -11,7 +13,6 @@ type Action = { icon: keyof typeof Ionicons.glyphMap; label: string; onPress: ()
 export function LinkMenu({
   t,
   target,
-  bottom,
   bookmarked,
   onNewTab,
   onBookmark,
@@ -21,7 +22,6 @@ export function LinkMenu({
 }: {
   t: Theme;
   target: LinkTarget;
-  bottom: number;
   bookmarked: boolean;
   onNewTab?: () => void; // only for gemini:// links
   onBookmark?: () => void;
@@ -43,13 +43,27 @@ export function LinkMenu({
     { icon: 'copy-outline', label: 'Copy link', onPress: onCopy },
     { icon: 'share-outline', label: 'Share', onPress: onShare },
   ];
+  // Open at the finger: below it when there's room, otherwise above; always on screen.
+  const { width, height } = useWindowDimensions();
+  const insets = useSafeAreaInsets();
+  const menuW = Math.min(280, width - 24);
+  const menuH = 64 + actions.length * 48 + 16; // header + rows + padding
+  const left = Math.max(12, Math.min(target.at.x - menuW / 2, width - menuW - 12));
+  const below = target.at.y + 12 + menuH <= height - insets.bottom - 12;
+  const top = below ? target.at.y + 12 : Math.max(insets.top + 12, target.at.y - 12 - menuH);
+
   return (
     <>
-      <Pressable style={StyleSheet.absoluteFill} onPress={onClose} accessibilityLabel="Close menu" />
+      <Pressable
+        pressRetentionOffset={RETAIN}
+        style={StyleSheet.absoluteFill}
+        onPress={onClose}
+        accessibilityLabel="Close menu"
+      />
       <Animated.View
         entering={FadeIn.duration(140)}
         exiting={FadeOut.duration(100)}
-        style={[styles.card, { bottom, backgroundColor: t.chrome }]}
+        style={[styles.card, { left, top, width: menuW, backgroundColor: t.chrome }]}
       >
         <View style={styles.head}>
           <Text numberOfLines={1} style={[styles.label, { color: t.fg }]}>
@@ -61,6 +75,7 @@ export function LinkMenu({
         </View>
         {actions.map((a) => (
           <Pressable
+            pressRetentionOffset={RETAIN}
             key={a.label}
             onPress={() => {
               a.onPress();
@@ -82,9 +97,7 @@ export function LinkMenu({
 const styles = StyleSheet.create({
   card: {
     position: 'absolute',
-    left: 12,
-    right: 12,
-    borderRadius: 28,
+    borderRadius: 24,
     overflow: 'hidden',
     paddingVertical: 8,
     elevation: 10,

@@ -1,5 +1,6 @@
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import type { Theme } from '../../theme';
+import { RETAIN } from '../m3';
 
 export function SectionHeader({
   t,
@@ -14,7 +15,7 @@ export function SectionHeader({
     <View style={styles.row}>
       <Text style={[styles.title, { color: t.accent }]}>{title}</Text>
       {action && (
-        <Pressable onPress={action.onPress} hitSlop={10}>
+        <Pressable pressRetentionOffset={RETAIN} onPress={action.onPress} hitSlop={10}>
           {({ pressed }) => (
             <Text style={[styles.action, { color: t.accent, opacity: pressed ? 0.5 : 1 }]}>{action.label}</Text>
           )}

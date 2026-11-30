@@ -6,7 +6,7 @@
 
 <p align="center">A Gemini browser for Android.</p>
 
-Joon is a minimal, Material You client for the [Gemini protocol](https://geminiprotocol.net/). The page fills the screen. Everything else lives in one floating navigator that unfolds when you need it.
+Joon is a minimal, Material You client for the [Gemini protocol](https://geminiprotocol.net/), with Gopher and Finger too. The page fills the screen. Everything else lives in one floating navigator that unfolds when you need it.
 
 
 |        |        |
@@ -14,6 +14,7 @@ Joon is a minimal, Material You client for the [Gemini protocol](https://geminip
 | ![1](images/home.png) | ![2](images/settings.png) | 
 | ![3](images/url.png) | ![4](images/identity.png) |
 
+- Gemini first, plus Gopher menus, search and media, and Finger
 - Tabs you can swipe between, history, bookmarks, and find in page
 - Identities (client certificates): create, import, export, and choose per capsule
 - Trust-on-first-use server certificates, with a warning if one changes
@@ -39,6 +40,9 @@ Create or import identities in the navigator's 👤 section and switch one on pe
 In Expo Go, identity keys travel to Metro over your LAN as plain HTTP so the bridge can present them. That's fine for development, and the release build never sends them anywhere. After changing `scripts/gemini-bridge.js`, restart Metro: it only loads the bridge at startup.
 
 ## Release builds
+
+Bump `version` in `app.json` and push to master: the workflow builds the signed APK, tags `v<version>`, and publishes a GitHub Release.
+
 
 Push to `main` and `.github/workflows/android.yml` runs `expo prebuild` and Gradle, then uploads the APK as a workflow artifact. Push a `v*` tag to attach the APK to a GitHub Release. Release builds use the native `modules/gemini-socket` Kotlin module (a direct TLS socket) and never use the proxy.
 

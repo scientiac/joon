@@ -5,6 +5,14 @@ import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-nati
 import Animated, { cubicBezier, type CSSTransitionProperties } from 'react-native-reanimated';
 import type { Theme } from '../theme';
 
+/**
+ * Generous press retention for controls inside the navigator. Pressable cancels a tap
+ * if the finger "leaves" its measured bounds, and that measurement ignores the
+ * navigator's Reanimated-driven lift (keyboard) and growth, so taps there could need
+ * a second try. Scroll views still take over real drags.
+ */
+export const RETAIN = { top: 600, bottom: 600, left: 600, right: 600 };
+
 type ButtonProps = {
   t: Theme;
   label: string;
@@ -22,6 +30,7 @@ export function Button({ t, label, onPress, variant = 'filled', icon, loading, d
   return (
     <View style={[styles.buttonClip, (disabled || loading) && styles.disabled]}>
       <Pressable
+        pressRetentionOffset={RETAIN}
         onPress={onPress}
         disabled={disabled || loading}
         android_ripple={{ color: t.ripple }}
@@ -58,6 +67,7 @@ export function Segmented<T extends string>({
         const selected = key === value;
         return (
           <Pressable
+            pressRetentionOffset={RETAIN}
             key={key}
             onPress={() => onChange(key)}
             android_ripple={{ color: t.ripple }}
@@ -95,6 +105,7 @@ export function SwitchRow({
 }) {
   return (
     <Pressable
+      pressRetentionOffset={RETAIN}
       onPress={() => onChange(!value)}
       disabled={disabled}
       android_ripple={{ color: t.ripple }}
@@ -126,6 +137,7 @@ export function M3Switch({
 }) {
   return (
     <Pressable
+      pressRetentionOffset={RETAIN}
       onPress={() => onChange(!value)}
       hitSlop={10}
       accessibilityRole="switch"

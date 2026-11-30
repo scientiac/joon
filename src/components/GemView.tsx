@@ -36,13 +36,15 @@ type Props = {
   onMedia: (href: string) => void; // load/preview or put away an image/audio link
   onView: (uri: string) => void; // full-screen image
   onLink: (href: string) => void;
-  onLinkMenu: (href: string, label: string) => void;
+  onLinkMenu: (href: string, label: string, at: { x: number; y: number }) => void; // at: where the finger is
   onSaveFile: (line: FileLine) => void;
   onScroll?: any; // animated scroll handler
   contentStyle?: ViewStyle;
   refreshing: boolean;
   onRefresh: () => void;
   restoreY?: number; // scroll offset to return to (going back)
+  canRefresh: boolean; // built-in pages have nothing to refresh
+  onReady?: () => void; // the page is on screen at its final scroll position
   find?: Find;
 };
 
@@ -58,13 +60,17 @@ type Ctx = Pick<
 export const GemView = memo(
   forwardRef<FlatList<Line> | null, Props>(function GemView(props, ref) {
     const { lines, t, pageHost, visited, media, onMedia, onView, onLink, onLinkMenu, onSaveFile } = props;
-    const { onScroll, contentStyle, refreshing, onRefresh, restoreY, find } = props;
+    const { onScroll, contentStyle, refreshing, onRefresh, restoreY, find, canRefresh, onReady } = props;
     const list = useRef<FlatList<Line>>(null);
     const restored = useRef(!restoreY);
     // A page returning to a saved position stays invisible until it's scrolled
     // there, then fades in: no flash of the top of the page, no visible jump.
     const [ready, setReady] = useState(!restoreY);
     useImperativeHandle(ref, () => list.current as FlatList<Line>, []);
+    useEffect(() => {
+      if (ready) onReady?.();
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [ready]);
     useEffect(() => {
       if (ready) return;
       const fallback = setTimeout(() => setReady(true), 450); // short pages never get tall enough
@@ -81,7 +87,7 @@ export const GemView = memo(
     );
 
     return (
-      <Animated.View style={[styles.fill, { opacity: ready ? 1 : 0 }, REVEAL]}>
+      <Animated.View style={[styles.fill, { opacity: ready ? 1 : 0 }]}>
         <Animated.FlatList
           ref={list as any}
           data={lines}
@@ -104,7 +110,15 @@ export const GemView = memo(
               requestAnimationFrame(() => setReady(true));
             }
           }}
-          refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} />}
+          refreshControl={
+            <RefreshControl
+              refreshing={refreshing}
+              onRefresh={onRefresh}
+              enabled={canRefresh}
+              colors={[t.accent]} // the spinning arc: theme accent (Material You / site colours)
+              progressBackgroundColor={t.chrome} // its disc: the navigator's surface colour
+            />
+          }
           // Find in page jumps to lines that may not be rendered yet: estimate, then retry.
           onScrollToIndexFailed={(info) => {
             list.current?.scrollToOffset({ offset: info.averageItemLength * info.index, animated: false });
@@ -253,30 +267,35 @@ function LinkLine({
         label={line.label}
         media={ctx.media[href]}
         onToggle={() => ctx.onMedia(href)}
-        onMenu={() => ctx.onLinkMenu(href, line.label)}
+        onMenu={(at) => ctx.onLinkMenu(href, line.label, at)}
         onView={ctx.onView}
       />
     );
   }
   const scheme = href.split(':')[0].toLowerCase();
-  const host = scheme === 'gemini' ? displayUrl(href).host : '';
-  const otherCapsule = scheme === 'gemini' && host !== ctx.pageHost;
+  const smol = scheme === 'gemini' || scheme === 'gopher' || scheme === 'finger'; // opens in Joon
+  const host = smol ? displayUrl(href).host : '';
+  const otherCapsule = smol && host !== ctx.pageHost;
   const visited = ctx.visited.has(href);
   const icon: keyof typeof Ionicons.glyphMap =
-    scheme === 'gemini'
-      ? otherCapsule
-        ? 'planet-outline'
-        : 'arrow-forward'
-      : scheme === 'mailto'
-        ? 'mail-outline'
-        : 'globe-outline';
+    scheme === 'gopher'
+      ? gopherIcon(href)
+      : scheme === 'finger'
+        ? 'person-circle-outline' // finger asks about a person
+        : scheme === 'gemini'
+          ? otherCapsule
+            ? 'planet-outline'
+            : 'arrow-forward'
+          : scheme === 'mailto'
+            ? 'mail-outline'
+            : 'globe-outline';
 
   return (
     <View>
       <View style={styles.linkClip}>
         <Pressable
           onPress={() => ctx.onLink(href)}
-          onLongPress={() => ctx.onLinkMenu(href, line.label)}
+          onLongPress={(e) => ctx.onLinkMenu(href, line.label, { x: e.nativeEvent.pageX, y: e.nativeEvent.pageY })}
           android_ripple={{ color: t.ripple }}
           accessibilityRole="link"
           accessibilityHint={href}
@@ -292,7 +311,7 @@ function LinkLine({
             {(otherCapsule || scheme !== 'gemini') && (
               <Text style={{ color: t.muted, fontSize: 13 * t.scale }}>
                 {'  '}
-                {scheme === 'gemini' ? host : scheme}
+                {smol ? (scheme === 'gemini' ? host : `${scheme} · ${host}`) : scheme}
               </Text>
             )}
           </Text>
@@ -310,11 +329,33 @@ function Welcome({ t }: { t: Theme }) {
   const { height } = useWindowDimensions();
   return (
     <View style={[styles.welcome, { minHeight: height * 0.7 }]}>
-      <Image source={MOON} style={styles.welcomeMoon} accessible={false} />
+      <Image source={MOON} style={styles.welcomeMoon} accessible={false} fadeDuration={0} />
       <Text style={[styles.welcomeTitle, { color: t.fg }]}>Joon</Text>
-      <Text style={[styles.welcomeText, { color: t.muted }]}>Tap the circle below to visit a capsule or search.</Text>
+      <Text style={[styles.welcomeText, { color: t.muted }]}>Explore the smolweb.</Text>
     </View>
   );
+}
+
+/** Gopher links say what they lead to in their item type (the first path character). */
+function gopherIcon(href: string): keyof typeof Ionicons.glyphMap {
+  const type = href.replace(/^gopher:\/\/[^/]*\/?/, '').charAt(0) || '1';
+  switch (type) {
+    case '1':
+      return 'folder-outline'; // menu
+    case '0':
+      return 'document-text-outline'; // text
+    case '7':
+      return 'search-outline'; // search
+    case 'h':
+      return 'globe-outline'; // web page
+    case '4':
+    case '5':
+    case '6':
+    case '9':
+      return 'download-outline'; // binary file
+    default:
+      return 'document-outline';
+  }
 }
 
 /** Text with find-in-page matches marked; the active match stands out. */
@@ -382,12 +423,6 @@ function formatBytes(n: number): string {
   if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
   return `${(n / 1024 / 1024).toFixed(1)} MB`;
 }
-
-const REVEAL = {
-  transitionProperty: 'opacity',
-  transitionDuration: 160,
-  transitionTimingFunction: cubicBezier(0.23, 1, 0.32, 1),
-} as const;
 
 const styles = StyleSheet.create({
   fill: { flex: 1 },
