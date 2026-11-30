@@ -10,6 +10,7 @@ export type Settings = {
   textSize: TextSize;
   dynamicColor: boolean; // Material You (Android 12+)
   siteColors: boolean; // colour each capsule by its first letter
+  newTabHome: boolean; // new tabs open the home capsule instead of the empty page
   searchEngines: string[]; // gemini:// URLs that take the query after "?"
   searchEngine: string; // the one in use
 };
@@ -20,6 +21,7 @@ export const DEFAULTS: Settings = {
   textSize: 'default',
   dynamicColor: true,
   siteColors: false,
+  newTabHome: false,
   searchEngines: ['gemini://gemini-search.mysh.dev/search'],
   searchEngine: 'gemini://gemini-search.mysh.dev/search',
 };
