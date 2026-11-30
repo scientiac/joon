@@ -1,9 +1,8 @@
 import Ionicons from '@expo/vector-icons/Ionicons';
-import { forwardRef, memo, useCallback, useImperativeHandle, useMemo, useRef, useState } from 'react';
+import { forwardRef, memo, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import {
   Pressable,
   RefreshControl,
-  ScrollView,
   StyleSheet,
   Text,
   View,
@@ -11,7 +10,10 @@ import {
   type TextStyle,
   type ViewStyle,
 } from 'react-native';
-import Animated from 'react-native-reanimated';
+// Gesture Handler's ScrollView takes part in gesture arbitration: a wide preformatted
+// block scrolls sideways instead of the page swiping to another tab.
+import { ScrollView } from 'react-native-gesture-handler';
+import Animated, { cubicBezier } from 'react-native-reanimated';
 import { hasAnsi, parseAnsi } from '../ansi';
 import { MONO, MONO_BOLD } from '../fonts';
 import type { Line } from '../gemtext';
@@ -39,49 +41,78 @@ type Props = {
   refreshing: boolean;
   onRefresh: () => void;
   restoreY?: number; // scroll offset to return to (going back)
+  find?: Find;
 };
+
+/** Find in page: highlight `query`; the active match is occurrence `occ` on line `line`. */
+export type Find = { query: string; line: number; occ: number };
 
 type Ctx = Pick<
   Props,
-  't' | 'pageHost' | 'visited' | 'media' | 'onMedia' | 'onView' | 'onLink' | 'onLinkMenu' | 'onSaveFile'
+  't' | 'pageHost' | 'visited' | 'media' | 'onMedia' | 'onView' | 'onLink' | 'onLinkMenu' | 'onSaveFile' | 'find'
 >;
 
 /** Renders a page. Nothing else on screen but the capsule. */
 export const GemView = memo(
   forwardRef<FlatList<Line> | null, Props>(function GemView(props, ref) {
     const { lines, t, pageHost, visited, media, onMedia, onView, onLink, onLinkMenu, onSaveFile } = props;
-    const { onScroll, contentStyle, refreshing, onRefresh, restoreY } = props;
+    const { onScroll, contentStyle, refreshing, onRefresh, restoreY, find } = props;
     const list = useRef<FlatList<Line>>(null);
     const restored = useRef(!restoreY);
+    // A page returning to a saved position stays invisible until it's scrolled
+    // there, then fades in: no flash of the top of the page, no visible jump.
+    const [ready, setReady] = useState(!restoreY);
     useImperativeHandle(ref, () => list.current as FlatList<Line>, []);
+    useEffect(() => {
+      if (ready) return;
+      const fallback = setTimeout(() => setReady(true), 450); // short pages never get tall enough
+      return () => clearTimeout(fallback);
+    }, [ready]);
 
     const ctx = useMemo<Ctx>(
-      () => ({ t, pageHost, visited, media, onMedia, onView, onLink, onLinkMenu, onSaveFile }),
-      [t, pageHost, visited, media, onMedia, onView, onLink, onLinkMenu, onSaveFile],
+      () => ({ t, pageHost, visited, media, onMedia, onView, onLink, onLinkMenu, onSaveFile, find }),
+      [t, pageHost, visited, media, onMedia, onView, onLink, onLinkMenu, onSaveFile, find],
     );
-    const renderItem = useCallback(({ item }: { item: Line }) => <GemLine line={item} ctx={ctx} />, [ctx]);
+    const renderItem = useCallback(
+      ({ item, index }: { item: Line; index: number }) => <GemLine line={item} index={index} ctx={ctx} />,
+      [ctx],
+    );
 
     return (
-      <Animated.FlatList
-        ref={list as any}
-        data={lines}
-        extraData={ctx}
-        keyExtractor={(_, i) => String(i)}
-        onScroll={onScroll}
-        scrollEventThrottle={16}
-        contentContainerStyle={[styles.content, contentStyle]}
-        renderItem={renderItem}
-        initialNumToRender={restoreY ? 200 : 30}
-        windowSize={11}
-        // Going back: return to where you were once the content is tall enough.
-        onContentSizeChange={(_, h) => {
-          if (!restored.current && restoreY && h > restoreY) {
-            restored.current = true;
-            list.current?.scrollToOffset({ offset: restoreY, animated: false });
-          }
-        }}
-        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} />}
-      />
+      <Animated.View style={[styles.fill, { opacity: ready ? 1 : 0 }, REVEAL]}>
+        <Animated.FlatList
+          ref={list as any}
+          data={lines}
+          extraData={ctx}
+          keyExtractor={(_, i) => String(i)}
+          onScroll={onScroll}
+          scrollEventThrottle={16}
+          contentContainerStyle={[styles.content, contentStyle]}
+          renderItem={renderItem}
+          initialNumToRender={restoreY ? 200 : 24}
+          maxToRenderPerBatch={16}
+          updateCellsBatchingPeriod={32}
+          windowSize={9}
+          removeClippedSubviews // Android: detach off-screen rows on long pages
+          // Returning to a page: jump to the saved position as soon as there's room, then reveal.
+          onContentSizeChange={(_, h) => {
+            if (!restored.current && restoreY && h > restoreY) {
+              restored.current = true;
+              list.current?.scrollToOffset({ offset: restoreY, animated: false });
+              requestAnimationFrame(() => setReady(true));
+            }
+          }}
+          refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} />}
+          // Find in page jumps to lines that may not be rendered yet: estimate, then retry.
+          onScrollToIndexFailed={(info) => {
+            list.current?.scrollToOffset({ offset: info.averageItemLength * info.index, animated: false });
+            setTimeout(
+              () => list.current?.scrollToIndex({ index: info.index, viewPosition: 0.3, animated: true }),
+              120,
+            );
+          }}
+        />
+      </Animated.View>
     );
   }),
 );
@@ -93,8 +124,9 @@ const HEADINGS = {
   3: { size: 16, line: 24, weight: '500' },
 } as const;
 
-const GemLine = memo(function GemLine({ line, ctx }: { line: Line; ctx: Ctx }) {
+const GemLine = memo(function GemLine({ line, index, ctx }: { line: Line; index: number; ctx: Ctx }) {
   const { t } = ctx;
+  const hi = (text: string) => <Highlight text={text} find={ctx.find} index={index} t={t} />;
   const s = t.scale;
   const body: TextStyle = { color: t.fg, fontSize: 16 * s, lineHeight: 24 * s, letterSpacing: 0.15 };
   switch (line.kind) {
@@ -112,23 +144,23 @@ const GemLine = memo(function GemLine({ line, ctx }: { line: Line; ctx: Ctx }) {
             marginBottom: 6,
           }}
         >
-          {line.text}
+          {hi(line.text)}
         </Text>
       );
     }
     case 'link':
-      return <LinkLine line={line} ctx={ctx} body={body} />;
+      return <LinkLine line={line} index={index} ctx={ctx} body={body} />;
     case 'list':
       return (
         <View style={styles.listRow}>
           <Text style={[body, { color: t.accent }]}>•</Text>
-          <Text style={[body, styles.flex]}>{line.text}</Text>
+          <Text style={[body, styles.flex]}>{hi(line.text)}</Text>
         </View>
       );
     case 'quote':
       return (
         <View style={[styles.quote, { borderColor: t.accent }]}>
-          <Text style={[body, { color: t.muted }]}>{line.text}</Text>
+          <Text style={[body, { color: t.muted }]}>{hi(line.text)}</Text>
         </View>
       );
     case 'pre':
@@ -142,7 +174,7 @@ const GemLine = memo(function GemLine({ line, ctx }: { line: Line; ctx: Ctx }) {
             accessibilityLabel={line.alt || undefined}
           >
             <Text style={[styles.pre, { color: t.fg, fontSize: 13 * s, lineHeight: Math.round(13 * s * 1.3) }]}>
-              <Ansi text={line.text} t={t} />
+              {hasAnsi(line.text) ? <Ansi text={line.text} t={t} /> : hi(line.text)}
             </Text>
           </ScrollView>
         </View>
@@ -185,11 +217,7 @@ const GemLine = memo(function GemLine({ line, ctx }: { line: Line; ctx: Ctx }) {
         </View>
       );
     default:
-      return (
-        <Text style={body}>
-          <Ansi text={line.text} t={t} />
-        </Text>
-      );
+      return <Text style={body}>{hasAnsi(line.text) ? <Ansi text={line.text} t={t} /> : hi(line.text)}</Text>;
   }
 });
 
@@ -198,7 +226,17 @@ const GemLine = memo(function GemLine({ line, ctx }: { line: Line; ctx: Ctx }) {
  * this capsule, dimmed once visited. Image links open inline below themselves.
  * Long-press for copy/share.
  */
-function LinkLine({ line, ctx, body }: { line: Extract<Line, { kind: 'link' }>; ctx: Ctx; body: TextStyle }) {
+function LinkLine({
+  line,
+  index,
+  ctx,
+  body,
+}: {
+  line: Extract<Line, { kind: 'link' }>;
+  index: number;
+  ctx: Ctx;
+  body: TextStyle;
+}) {
   const { t } = ctx;
   const href = line.href ?? line.url;
   const kind = mediaKindOf(href);
@@ -244,7 +282,9 @@ function LinkLine({ line, ctx, body }: { line: Extract<Line, { kind: 'link' }>; 
             <Ionicons name={icon} size={16 * t.scale} color={t.accent} />
           </View>
           <Text style={[body, styles.flex, visited && styles.visited]}>
-            <Text style={[styles.linkText, { color: t.accent }]}>{line.label}</Text>
+            <Text style={[styles.linkText, { color: t.accent }]}>
+              <Highlight text={line.label} find={ctx.find} index={index} t={t} />
+            </Text>
             {(otherCapsule || scheme !== 'gemini') && (
               <Text style={{ color: t.muted, fontSize: 13 * t.scale }}>
                 {'  '}
@@ -256,6 +296,37 @@ function LinkLine({ line, ctx, body }: { line: Extract<Line, { kind: 'link' }>; 
       </View>
     </View>
   );
+}
+
+/** Text with find-in-page matches marked; the active match stands out. */
+function Highlight({ text, find, index, t }: { text: string; find?: Find; index: number; t: Theme }) {
+  if (!find?.query) return <>{text}</>;
+  const q = find.query.toLowerCase();
+  const lower = text.toLowerCase();
+  const parts: React.ReactNode[] = [];
+  let from = 0;
+  let occ = 0;
+  for (let at = lower.indexOf(q); at !== -1; at = lower.indexOf(q, at + q.length)) {
+    if (at > from) parts.push(text.slice(from, at));
+    const active = find.line === index && find.occ === occ;
+    parts.push(
+      <Text
+        key={at}
+        style={
+          active
+            ? { backgroundColor: t.accent, color: t.onAccent }
+            : { backgroundColor: t.accentSoft, color: t.onAccentSoft }
+        }
+      >
+        {text.slice(at, at + q.length)}
+      </Text>,
+    );
+    from = at + q.length;
+    occ++;
+  }
+  if (!parts.length) return <>{text}</>;
+  parts.push(text.slice(from));
+  return <>{parts}</>;
 }
 
 /** Text with ANSI colour codes rendered as styled spans (astrobotany and friends). */
@@ -293,7 +364,14 @@ function formatBytes(n: number): string {
   return `${(n / 1024 / 1024).toFixed(1)} MB`;
 }
 
+const REVEAL = {
+  transitionProperty: 'opacity',
+  transitionDuration: 160,
+  transitionTimingFunction: cubicBezier(0.23, 1, 0.32, 1),
+} as const;
+
 const styles = StyleSheet.create({
+  fill: { flex: 1 },
   content: { paddingHorizontal: 20 },
   linkClip: { borderRadius: 12, overflow: 'hidden', marginHorizontal: -8 },
   link: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 6, paddingHorizontal: 8 },

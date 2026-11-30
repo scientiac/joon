@@ -10,6 +10,7 @@ import java.net.InetSocketAddress
 import java.security.KeyFactory
 import java.security.KeyPairGenerator
 import java.security.KeyStore
+import java.security.MessageDigest
 import java.security.SecureRandom
 import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
@@ -103,6 +104,12 @@ class GeminiSocketModule : Module() {
           handshake(context, host, port, timeoutMs, true).also { tls12Hosts.add(host) }
         }
         socket.use { s ->
+          // The server's certificate, for trust-on-first-use pinning in JS.
+          val peer = s.session.peerCertificates.firstOrNull() as? X509Certificate
+          val fingerprint = peer?.let { cert ->
+            MessageDigest.getInstance("SHA-256").digest(cert.encoded).joinToString(":") { "%02X".format(it) }
+          }
+          val certInfo = mapOf("certFingerprint" to fingerprint, "certExpires" to peer?.notAfter?.time?.toDouble())
           s.outputStream.apply { write("$url\r\n".toByteArray(Charsets.UTF_8)); flush() }
 
           val input = s.inputStream
@@ -125,9 +132,9 @@ class GeminiSocketModule : Module() {
           val meta = header.drop(3).trim()
           val isText = header.startsWith("2") && (meta.isEmpty() || meta.startsWith("text/", ignoreCase = true))
           if (isText || !header.startsWith("2")) {
-            mapOf("header" to header, "body" to String(bytes, start, length, charsetOf(meta)), "bodyBase64" to null)
+            mapOf("header" to header, "body" to String(bytes, start, length, charsetOf(meta)), "bodyBase64" to null) + certInfo
           } else {
-            mapOf("header" to header, "body" to "", "bodyBase64" to Base64.encodeToString(bytes, start, length, Base64.NO_WRAP))
+            mapOf("header" to header, "body" to "", "bodyBase64" to Base64.encodeToString(bytes, start, length, Base64.NO_WRAP)) + certInfo
           }
         }
       } catch (e: CodedException) {
