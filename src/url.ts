@@ -1,0 +1,114 @@
+// Minimal RFC 3986 URL handling. React Native's global URL only understands
+// http(s) (hostname is '' for gemini://, relative resolution is naive), so we
+// don't use it anywhere.
+
+export type Parts = {
+  scheme: string;
+  authority: string | null; // "host:port", null if absent
+  path: string;
+  query: string | null;
+  fragment: string | null;
+};
+
+const RE = /^(?:([a-zA-Z][a-zA-Z0-9+.-]*):)?(?:\/\/([^/?#]*))?([^?#]*)(?:\?([^#]*))?(?:#(.*))?$/;
+
+export function parse(url: string): Parts {
+  const m = RE.exec(url)!;
+  return {
+    scheme: (m[1] ?? '').toLowerCase(),
+    authority: m[2] ?? null,
+    path: m[3] ?? '',
+    query: m[4] ?? null,
+    fragment: m[5] ?? null,
+  };
+}
+
+export function format(p: Parts): string {
+  let s = p.scheme ? `${p.scheme}:` : '';
+  if (p.authority !== null) s += `//${p.authority}`;
+  s += p.path;
+  if (p.query !== null) s += `?${p.query}`;
+  if (p.fragment !== null) s += `#${p.fragment}`;
+  return s;
+}
+
+function removeDotSegments(path: string): string {
+  const out: string[] = [];
+  const segs = path.split('/');
+  segs.forEach((seg, i) => {
+    if (seg === '..') {
+      if (out.length > 1) out.pop();
+      if (i === segs.length - 1) out.push('');
+    } else if (seg === '.') {
+      if (i === segs.length - 1) out.push('');
+    } else out.push(seg);
+  });
+  return out.join('/');
+}
+
+/** Resolve `ref` against `base` (RFC 3986 section 5.2). */
+export function resolve(ref: string, base: string): string {
+  const r = parse(ref);
+  const b = parse(base);
+  if (r.scheme) return format({ ...r, path: removeDotSegments(r.path) });
+  const t: Parts = { scheme: b.scheme, authority: b.authority, path: '', query: null, fragment: r.fragment };
+  if (r.authority !== null) {
+    t.authority = r.authority;
+    t.path = removeDotSegments(r.path);
+    t.query = r.query;
+  } else if (r.path === '') {
+    t.path = b.path;
+    t.query = r.query ?? b.query;
+  } else {
+    if (r.path.startsWith('/')) t.path = removeDotSegments(r.path);
+    else {
+      const merged =
+        b.authority !== null && b.path === '' ? `/${r.path}` : b.path.slice(0, b.path.lastIndexOf('/') + 1) + r.path;
+      t.path = removeDotSegments(merged);
+    }
+    t.query = r.query;
+  }
+  return format(t);
+}
+
+/** Host and port of a gemini:// URL (default port 1965). */
+export function hostPort(url: string): { host: string; port: number } {
+  const auth = parse(url).authority ?? '';
+  const hostport = auth.slice(auth.lastIndexOf('@') + 1);
+  const m = /^(\[[^\]]+\]|[^:]*)(?::(\d+))?$/.exec(hostport);
+  const host = (m?.[1] ?? hostport).replace(/^\[|\]$/g, '');
+  return { host, port: m?.[2] ? Number(m[2]) : 1965 };
+}
+
+/** Strip query and fragment. */
+export function withoutQuery(url: string): string {
+  return format({ ...parse(url), query: null, fragment: null });
+}
+
+/** Split a URL for display: host up front, path de-emphasised, scheme dropped. */
+export function displayUrl(url: string): { host: string; path: string } {
+  const p = parse(url);
+  const host = p.authority ?? url;
+  let path = p.path === '/' ? '' : p.path;
+  try {
+    path = decodeURI(path);
+  } catch {}
+  return { host, path: path + (p.query !== null ? `?${p.query}` : '') };
+}
+
+const IMAGE_EXT = /\.(png|jpe?g|gif|webp|bmp)$/i;
+
+/** Links that look like images get inlined on tap instead of navigated to. */
+export function isImageUrl(url: string): boolean {
+  return IMAGE_EXT.test(parse(url).path);
+}
+
+/** Last path segment, for naming downloads. */
+export function fileName(url: string): string {
+  const seg = parse(url).path.split('/').filter(Boolean).pop();
+  try {
+    return seg ? decodeURIComponent(seg) : 'download';
+  } catch {
+    return seg ?? 'download';
+  }
+}

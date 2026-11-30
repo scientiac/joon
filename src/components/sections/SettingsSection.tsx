@@ -1,0 +1,212 @@
+import { useState } from 'react';
+import Ionicons from '@expo/vector-icons/Ionicons';
+import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { normalizeUrl } from '../../gemini';
+import { useSettings, type TextSize, type ThemePref } from '../../settings';
+import { displayUrl } from '../../url';
+import { supportsDynamicColor, useChangeAppearance, type Theme } from '../../theme';
+import { Segmented, SwitchRow } from '../m3';
+import { SectionHeader } from './SectionHeader';
+
+/** How Joon looks and where it starts. */
+export function SettingsSection({ t, maxHeight }: { t: Theme; maxHeight: number }) {
+  const { settings, update } = useSettings();
+  const changeAppearance = useChangeAppearance();
+  const [home, setHome] = useState(settings.home);
+  const commitHome = () => {
+    const url = normalizeUrl(home);
+    if (url) update({ home: url });
+  };
+
+  return (
+    <View style={{ maxHeight }}>
+      <SectionHeader t={t} title="Settings" />
+      <ScrollView keyboardShouldPersistTaps="handled" style={styles.shrink} contentContainerStyle={styles.root}>
+        <Group t={t} label="Theme">
+          <Segmented<ThemePref>
+            t={t}
+            value={settings.theme}
+            onChange={(theme) => changeAppearance({ theme })}
+            options={[
+              ['system', 'Auto'],
+              ['light', 'Light'],
+              ['dark', 'Dark'],
+            ]}
+          />
+        </Group>
+
+        <SwitchRow
+          t={t}
+          label="Site colours"
+          detail="Each capsule gets its own colours"
+          value={settings.siteColors}
+          onChange={(siteColors) => changeAppearance({ siteColors })}
+        />
+
+        <SwitchRow
+          t={t}
+          label="Material You"
+          detail={
+            !supportsDynamicColor
+              ? 'Needs Android 12 or newer'
+              : settings.siteColors
+                ? 'Off while site colours are on'
+                : 'Colours from your wallpaper'
+          }
+          value={supportsDynamicColor && settings.dynamicColor}
+          disabled={!supportsDynamicColor || settings.siteColors}
+          onChange={(dynamicColor) => changeAppearance({ dynamicColor })}
+        />
+
+        <Group t={t} label="Text size">
+          <Segmented<TextSize>
+            t={t}
+            value={settings.textSize}
+            onChange={(textSize) => update({ textSize })}
+            options={[
+              ['small', 'Small'],
+              ['default', 'Default'],
+              ['large', 'Large'],
+            ]}
+          />
+        </Group>
+
+        <Group t={t} label="Search engine">
+          <SearchEngines t={t} />
+        </Group>
+
+        <Group t={t} label="Home capsule">
+          <TextInput
+            style={[styles.field, { color: t.fg, backgroundColor: t.surface }]}
+            value={home}
+            onChangeText={setHome}
+            onEndEditing={commitHome}
+            onSubmitEditing={commitHome}
+            autoCapitalize="none"
+            autoCorrect={false}
+            keyboardType="url"
+            returnKeyType="done"
+          />
+        </Group>
+      </ScrollView>
+    </View>
+  );
+}
+
+/** Pick the engine the address bar searches with; add or remove engines. */
+function SearchEngines({ t }: { t: Theme }) {
+  const { settings, update } = useSettings();
+  const [draft, setDraft] = useState('');
+  const engines = settings.searchEngines;
+
+  const add = () => {
+    const url = normalizeUrl(draft);
+    if (!url.startsWith('gemini://')) return;
+    if (!engines.includes(url)) update({ searchEngines: [...engines, url] });
+    setDraft('');
+  };
+  const remove = (url: string) => {
+    const rest = engines.filter((e) => e !== url);
+    update({ searchEngines: rest, searchEngine: settings.searchEngine === url ? rest[0] : settings.searchEngine });
+  };
+
+  return (
+    <View style={[styles.engines, { borderColor: t.border }]}>
+      {engines.map((url, i) => {
+        const selected = url === settings.searchEngine;
+        const { host, path } = displayUrl(url);
+        return (
+          <View
+            key={url}
+            style={[styles.engine, i > 0 && { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: t.border }]}
+          >
+            <Pressable
+              onPress={() => update({ searchEngine: url })}
+              android_ripple={{ color: t.ripple }}
+              accessibilityRole="radio"
+              accessibilityState={{ selected }}
+              style={styles.engineMain}
+            >
+              <View style={[styles.radio, { borderColor: selected ? t.accent : t.outline }]}>
+                {selected && <View style={[styles.radioDot, { backgroundColor: t.accent }]} />}
+              </View>
+              <Text numberOfLines={1} style={[styles.flex, { color: t.fg, fontSize: 15 }]}>
+                <Text style={{ fontWeight: '500' }}>{host}</Text>
+                <Text style={{ color: t.muted }}>{path}</Text>
+              </Text>
+            </Pressable>
+            {engines.length > 1 && (
+              <Pressable
+                onPress={() => remove(url)}
+                hitSlop={8}
+                android_ripple={{ color: t.ripple, borderless: true, radius: 18 }}
+                accessibilityLabel={`Remove ${host}`}
+                style={styles.engineRemove}
+              >
+                <Ionicons name="close" size={18} color={t.muted} />
+              </Pressable>
+            )}
+          </View>
+        );
+      })}
+      <View style={[styles.engine, styles.addRow, { borderTopColor: t.border }]}>
+        <TextInput
+          value={draft}
+          onChangeText={setDraft}
+          onSubmitEditing={add}
+          placeholder="Add: gemini://…/search"
+          placeholderTextColor={t.muted}
+          autoCapitalize="none"
+          autoCorrect={false}
+          keyboardType="url"
+          returnKeyType="done"
+          style={[styles.flex, styles.addField, { color: t.fg }]}
+        />
+        <Pressable
+          onPress={add}
+          disabled={!draft.trim()}
+          hitSlop={8}
+          android_ripple={{ color: t.ripple, borderless: true, radius: 18 }}
+          accessibilityLabel="Add search engine"
+          style={[styles.engineRemove, !draft.trim() && { opacity: 0.38 }]}
+        >
+          <Ionicons name="add" size={22} color={t.accent} />
+        </Pressable>
+      </View>
+    </View>
+  );
+}
+
+function Group({ t, label, children }: { t: Theme; label: string; children: React.ReactNode }) {
+  return (
+    <View style={styles.group}>
+      <Text style={[styles.label, { color: t.muted }]}>{label}</Text>
+      {children}
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  root: { paddingBottom: 14 },
+  shrink: { flexShrink: 1 }, // lets the list scroll inside the section's maxHeight
+  group: { paddingHorizontal: 20, paddingVertical: 6, gap: 8 },
+  label: { fontSize: 12, fontWeight: '500', letterSpacing: 0.4 },
+  field: { height: 48, borderRadius: 12, paddingHorizontal: 14, fontSize: 15 },
+  flex: { flex: 1 },
+  engines: { borderWidth: 1, borderRadius: 16, overflow: 'hidden' },
+  engine: { flexDirection: 'row', alignItems: 'center', paddingRight: 6 },
+  engineMain: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 14,
+    paddingLeft: 14,
+    paddingRight: 8,
+    height: 48,
+  },
+  radio: { width: 20, height: 20, borderRadius: 10, borderWidth: 2, alignItems: 'center', justifyContent: 'center' },
+  radioDot: { width: 10, height: 10, borderRadius: 5 },
+  engineRemove: { width: 36, height: 36, alignItems: 'center', justifyContent: 'center' },
+  addRow: { borderTopWidth: StyleSheet.hairlineWidth, paddingLeft: 14 },
+  addField: { height: 48, fontSize: 15 },
+});

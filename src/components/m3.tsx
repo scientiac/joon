@@ -1,0 +1,230 @@
+// Small Material 3 building blocks, coloured from the active (Material You) theme.
+import Ionicons from '@expo/vector-icons/Ionicons';
+import type { ReactNode } from 'react';
+import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
+import Animated, { cubicBezier, type CSSTransitionProperties } from 'react-native-reanimated';
+import type { Theme } from '../theme';
+
+type ButtonProps = {
+  t: Theme;
+  label: string;
+  onPress: () => void;
+  variant?: 'filled' | 'tonal' | 'text';
+  icon?: keyof typeof Ionicons.glyphMap;
+  loading?: boolean;
+  disabled?: boolean;
+  danger?: boolean;
+};
+
+export function Button({ t, label, onPress, variant = 'filled', icon, loading, disabled, danger }: ButtonProps) {
+  const bg = variant === 'filled' ? t.accent : variant === 'tonal' ? t.accentSoft : 'transparent';
+  const fg = danger ? t.error : variant === 'filled' ? t.onAccent : variant === 'tonal' ? t.onAccentSoft : t.accent;
+  return (
+    <View style={[styles.buttonClip, (disabled || loading) && styles.disabled]}>
+      <Pressable
+        onPress={onPress}
+        disabled={disabled || loading}
+        android_ripple={{ color: t.ripple }}
+        accessibilityRole="button"
+        accessibilityLabel={label}
+        style={[styles.button, { backgroundColor: bg }, variant === 'text' && styles.textButton]}
+      >
+        {loading ? (
+          <ActivityIndicator size="small" color={fg} />
+        ) : (
+          icon && <Ionicons name={icon} size={18} color={fg} />
+        )}
+        <Text style={[styles.buttonLabel, { color: fg }]}>{label}</Text>
+      </Pressable>
+    </View>
+  );
+}
+
+/** M3 segmented buttons: outlined, selected segment filled with secondaryContainer + a check. */
+export function Segmented<T extends string>({
+  t,
+  value,
+  onChange,
+  options,
+}: {
+  t: Theme;
+  value: T;
+  onChange: (v: T) => void;
+  options: [T, string][];
+}) {
+  return (
+    <View style={[styles.segmented, { borderColor: t.outline }]} accessibilityRole="radiogroup">
+      {options.map(([key, label], i) => {
+        const selected = key === value;
+        return (
+          <Pressable
+            key={key}
+            onPress={() => onChange(key)}
+            android_ripple={{ color: t.ripple }}
+            accessibilityRole="radio"
+            accessibilityState={{ selected }}
+            style={[
+              styles.segment,
+              i > 0 && { borderLeftWidth: 1, borderLeftColor: t.outline },
+              selected && { backgroundColor: t.accentSoft },
+            ]}
+          >
+            {selected && <Ionicons name="checkmark" size={16} color={t.onAccentSoft} />}
+            <Text style={[styles.segmentLabel, { color: selected ? t.onAccentSoft : t.fg }]}>{label}</Text>
+          </Pressable>
+        );
+      })}
+    </View>
+  );
+}
+
+export function SwitchRow({
+  t,
+  label,
+  detail,
+  value,
+  onChange,
+  disabled,
+}: {
+  t: Theme;
+  label: string;
+  detail?: string;
+  value: boolean;
+  onChange: (v: boolean) => void;
+  disabled?: boolean;
+}) {
+  return (
+    <Pressable
+      onPress={() => onChange(!value)}
+      disabled={disabled}
+      android_ripple={{ color: t.ripple }}
+      style={[styles.switchRow, disabled && styles.disabled]}
+      accessibilityRole="switch"
+      accessibilityLabel={label}
+      accessibilityState={{ checked: value, disabled }}
+    >
+      <View style={styles.switchText}>
+        <Text style={[styles.switchLabel, { color: t.fg }]}>{label}</Text>
+        {detail && <Text style={[styles.switchDetail, { color: t.muted }]}>{detail}</Text>}
+      </View>
+      <SwitchVisual t={t} value={value} />
+    </Pressable>
+  );
+}
+
+/** A standalone Material 3 switch (its own touch target). */
+export function M3Switch({
+  t,
+  value,
+  onChange,
+  label,
+}: {
+  t: Theme;
+  value: boolean;
+  onChange: (v: boolean) => void;
+  label: string;
+}) {
+  return (
+    <Pressable
+      onPress={() => onChange(!value)}
+      hitSlop={10}
+      accessibilityRole="switch"
+      accessibilityLabel={label}
+      accessibilityState={{ checked: value }}
+    >
+      <SwitchVisual t={t} value={value} />
+    </Pressable>
+  );
+}
+
+const EASE = cubicBezier(0.23, 1, 0.32, 1);
+const FADE: CSSTransitionProperties = {
+  transitionProperty: 'opacity',
+  transitionDuration: 150,
+  transitionTimingFunction: EASE,
+};
+const MOVE: CSSTransitionProperties = {
+  transitionProperty: 'transform',
+  transitionDuration: 200,
+  transitionTimingFunction: EASE,
+};
+
+/**
+ * Drawn switch, Material 3 spec: 52×32 track, 16dp thumb off / 24dp on with a check.
+ * Built from views rather than the native Switch, whose colour props don't accept
+ * Material You (PlatformColor) values reliably. Colours cross-fade via opacity layers.
+ */
+function SwitchVisual({ t, value }: { t: Theme; value: boolean }) {
+  return (
+    <View style={styles.track} pointerEvents="none">
+      <View style={[styles.fill, styles.trackOff, { backgroundColor: t.surface, borderColor: t.outline }]} />
+      <Animated.View
+        style={[styles.fill, styles.trackRadius, { backgroundColor: t.accent, opacity: value ? 1 : 0 }, FADE]}
+      />
+      <Animated.View
+        style={[styles.thumb, { transform: [{ translateX: value ? 20 : 0 }, { scale: value ? 1 : 0.67 }] }, MOVE]}
+      >
+        <Animated.View
+          style={[styles.fill, styles.thumbRadius, { backgroundColor: t.outline, opacity: value ? 0 : 1 }, FADE]}
+        />
+        <Animated.View
+          style={[
+            styles.fill,
+            styles.thumbRadius,
+            styles.center,
+            { backgroundColor: t.onAccent, opacity: value ? 1 : 0 },
+            FADE,
+          ]}
+        >
+          <Ionicons name="checkmark" size={16} color={t.accent} />
+        </Animated.View>
+      </Animated.View>
+    </View>
+  );
+}
+
+export function Card({
+  t,
+  tone = 'surface',
+  children,
+}: {
+  t: Theme;
+  tone?: 'surface' | 'primary';
+  children: ReactNode;
+}) {
+  return (
+    <View style={[styles.card, { backgroundColor: tone === 'primary' ? t.primaryContainer : t.surface }]}>
+      {children}
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  buttonClip: { borderRadius: 20, overflow: 'hidden' },
+  button: {
+    height: 40,
+    paddingHorizontal: 20,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+  },
+  textButton: { paddingHorizontal: 12 },
+  buttonLabel: { fontSize: 14, fontWeight: '500', letterSpacing: 0.1 },
+  disabled: { opacity: 0.38 },
+  segmented: { flexDirection: 'row', borderWidth: 1, borderRadius: 20, overflow: 'hidden', height: 40 },
+  segment: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6 },
+  segmentLabel: { fontSize: 14, fontWeight: '500', letterSpacing: 0.1 },
+  switchRow: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 20, paddingVertical: 10, gap: 16 },
+  switchText: { flex: 1 },
+  track: { width: 52, height: 32, justifyContent: 'center' },
+  fill: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0 },
+  trackRadius: { borderRadius: 16 },
+  trackOff: { borderRadius: 16, borderWidth: 2 },
+  thumb: { position: 'absolute', left: 4, width: 24, height: 24 },
+  thumbRadius: { borderRadius: 12 },
+  center: { alignItems: 'center', justifyContent: 'center' },
+  switchLabel: { fontSize: 16 },
+  switchDetail: { fontSize: 13, marginTop: 2 },
+  card: { borderRadius: 16, padding: 16, gap: 6 },
+});

@@ -1,0 +1,149 @@
+import Constants from 'expo-constants';
+import GeminiSocket, { type RawResponse } from '../modules/gemini-socket';
+import { log } from './log';
+import { hostPort, resolve } from './url';
+
+export type GeminiResponse = {
+  url: string;
+  status: number; // two-digit status code
+  meta: string; // MIME type, prompt, redirect target, or error message
+  body: string; // decoded text (text/* responses)
+  bodyBase64?: string | null; // raw bytes for everything else (images, files)
+};
+
+/** Gemini URLs may be at most 1024 bytes. */
+export const MAX_URL_BYTES = 1024;
+export function utf8Length(s: string): number {
+  let n = 0;
+  for (const ch of s) {
+    const c = ch.codePointAt(0)!;
+    n += c < 0x80 ? 1 : c < 0x800 ? 2 : c < 0x10000 ? 3 : 4;
+  }
+  return n;
+}
+
+/** A client certificate to present (a Gemini "identity"). */
+export type ClientCert = { cert: string; key: string };
+
+const TIMEOUT_MS = 15000;
+const MAX_REDIRECTS = 5;
+
+/** Which transport is in use: the native TLS module (real builds) or the dev proxy (Expo Go). */
+export const transport = GeminiSocket ? 'native' : 'proxy';
+log.info(`transport=${transport} metro=${Constants.expoConfig?.hostUri ?? '(none)'}`);
+
+function proxyBase(): string {
+  // hostUri is the Metro server as the phone sees it, e.g. "192.168.1.5:8081"
+  // (or a tunnel host). Metro serves the dev bridge at /__gemini.
+  const host = Constants.expoConfig?.hostUri ?? 'localhost:8081';
+  return `http://${host}/__gemini`;
+}
+
+async function bridgePost(path: string, payload: object): Promise<{ res: Response; text: string; endpoint: string }> {
+  const endpoint = `${proxyBase()}${path}`;
+  let res: Response;
+  try {
+    res = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  } catch (e) {
+    throw new Error(`Can't reach dev bridge at ${endpoint}: ${String(e)}`);
+  }
+  return { res, text: await res.text(), endpoint };
+}
+
+const RESTART_HINT =
+  'Quit Metro with Ctrl+C and start it again; the bridge only reloads when Metro starts (pressing "r" is not enough).';
+
+async function rawRequest(url: string, identity: ClientCert | null): Promise<RawResponse> {
+  if (GeminiSocket) {
+    const { host, port } = hostPort(url);
+    return GeminiSocket.request(host, port, url, TIMEOUT_MS, identity?.cert ?? null, identity?.key ?? null);
+  }
+  const { res, text, endpoint } = await bridgePost('', { url, ...identity });
+  log.info(`bridge ${res.status} ${res.headers.get('content-type')} ${text.length}B from ${endpoint}`);
+  let json: any;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    json = null;
+  }
+  if (json?.error?.startsWith?.('Pass ?url'))
+    throw new Error(`Metro is running an older Gemini bridge. ${RESTART_HINT}`);
+  if (json?.error) throw new Error(`Dev bridge: ${json.error}`);
+  if (json?.runtimeVersion) {
+    throw new Error('Metro is running without the Gemini bridge (it answered with the Expo manifest). ' + RESTART_HINT);
+  }
+  if (!res.ok || typeof json?.header !== 'string') {
+    throw new Error(
+      `Unexpected reply from dev bridge (${res.status}) at ${endpoint}. Restart Metro so metro.config.js loads.\n${text.slice(0, 200)}`,
+    );
+  }
+  return json;
+}
+
+/** Normalise user input into a gemini:// URL. */
+export function normalizeUrl(input: string): string {
+  const s = input.trim();
+  if (!s) return s;
+  return s.includes('://') ? s : `gemini://${s}`;
+}
+
+/** Address-bar text that isn't an address: has spaces, or no dot and isn't localhost. */
+export function isSearchQuery(input: string): boolean {
+  const s = input.trim();
+  if (!s || s.includes('://')) return false;
+  if (/\s/.test(s)) return true;
+  const host = s.split(/[/?#]/)[0];
+  return !host.includes('.') && !host.startsWith('localhost') && !host.includes(':');
+}
+
+/** What pressing Go does: open the address, or ask the search engine (Gemini convention: query after ?). */
+export function addressTarget(input: string, engine: string): { url: string; search: boolean } {
+  if (isSearchQuery(input)) return { url: `${engine.split('?')[0]}?${encodeURIComponent(input.trim())}`, search: true };
+  return { url: normalizeUrl(input), search: false };
+}
+
+/** Resolve a (possibly relative) link against the current page URL. */
+export function resolveUrl(href: string, base: string): string {
+  return resolve(href, base);
+}
+
+/** RSA-2048 private key (PKCS#8 PEM), generated natively or by the dev bridge. */
+export async function generateKey(): Promise<string> {
+  if (GeminiSocket) return GeminiSocket.generateKey();
+  const { res, text } = await bridgePost('/keygen', {});
+  const json = JSON.parse(text);
+  if (!res.ok || !json.key) throw new Error(json.error ?? `Key generation failed. ${RESTART_HINT}`);
+  return json.key;
+}
+
+/**
+ * Fetch a gemini:// URL, following redirects. `identityFor` picks the client
+ * certificate (if any) for each URL, so identities follow their scope across redirects.
+ */
+export async function fetchGemini(
+  url: string,
+  identityFor: (url: string) => Promise<ClientCert | null> = async () => null,
+): Promise<GeminiResponse> {
+  let current = url;
+  for (let i = 0; i <= MAX_REDIRECTS; i++) {
+    if (!current.startsWith('gemini://')) throw new Error(`Unsupported scheme: ${current}`);
+    const identity = await identityFor(current);
+    log.info(`GET ${current}${identity ? ' (with identity)' : ''}`);
+    const { header, body, bodyBase64 } = await rawRequest(current, identity);
+    log.info(`<- ${header}`);
+    const m = /^(\d{2})\s?(.*)$/.exec(header);
+    if (!m) throw new Error(`Malformed header: ${header}`);
+    const status = Number(m[1]);
+    const meta = m[2];
+    if (status >= 30 && status < 40) {
+      current = resolveUrl(meta, current);
+      continue;
+    }
+    return { url: current, status, meta, body, bodyBase64 };
+  }
+  throw new Error('Too many redirects');
+}
