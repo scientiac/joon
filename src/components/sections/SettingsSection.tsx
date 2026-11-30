@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import Ionicons from '@expo/vector-icons/Ionicons';
-import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Linking, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { normalizeUrl } from '../../gemini';
 import { useSettings, type TextSize, type ThemePref } from '../../settings';
 import { displayUrl } from '../../url';
@@ -99,6 +99,18 @@ export function SettingsSection({ t, maxHeight }: { t: Theme; maxHeight: number 
           disabled={!settings.home}
           onChange={(newTabHome) => update({ newTabHome })}
         />
+
+        {/* Attribution the Twemoji licence (CC BY 4.0) requires. Full notices: NOTICE.md. */}
+        <Pressable
+          pressRetentionOffset={RETAIN}
+          onPress={() => Linking.openURL('https://creativecommons.org/licenses/by/4.0/').catch(() => {})}
+          accessibilityRole="link"
+          style={styles.credit}
+        >
+          <Text style={[styles.creditText, { color: t.muted }]}>
+            Moon icon adapted from Twemoji by Twitter, Inc and other contributors, CC BY 4.0
+          </Text>
+        </Pressable>
       </ScrollView>
     </View>
   );
@@ -201,6 +213,8 @@ function Group({ t, label, children }: { t: Theme; label: string; children: Reac
 }
 
 const styles = StyleSheet.create({
+  credit: { paddingHorizontal: 20, paddingTop: 14, paddingBottom: 4 },
+  creditText: { fontSize: 11, lineHeight: 16, textAlign: 'center' },
   root: { paddingBottom: 14 },
   shrink: { flexShrink: 1 }, // lets the list scroll inside the section's maxHeight
   group: { paddingHorizontal: 20, paddingVertical: 6, gap: 8 },
