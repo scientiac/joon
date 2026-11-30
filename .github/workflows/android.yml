@@ -5,6 +5,13 @@
 # Every other push does nothing (a quick check, no build). Pushing a v* tag by hand,
 # or "Run workflow" in the Actions tab, builds on purpose.
 #
+# Google Play: put [play] anywhere in a commit message and that push also builds an
+# app bundle (.aab) and uploads it to Play, version bump or not. (Or tick "Upload to
+# Google Play" in Run workflow.) Needs the PLAY_SERVICE_ACCOUNT_JSON secret. The track
+# and rollout come from repository variables PLAY_TRACK (internal, alpha, beta,
+# production; default internal) and PLAY_STATUS (completed or draft; default completed).
+# Release notes are the commit message, without [play] and trailers.
+#
 # Signing uses four repository secrets (Settings → Secrets and variables → Actions):
 #   ANDROID_KEYSTORE_BASE64   base64 of the release .jks
 #   ANDROID_KEYSTORE_PASSWORD
@@ -19,6 +26,11 @@ on:
     branches: [main, master]
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      play:
+        description: Upload to Google Play
+        type: boolean
+        default: false
 
 concurrency:
   group: android-${{ github.ref }}
@@ -30,12 +42,20 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       build: ${{ steps.check.outputs.build }}
+      play: ${{ steps.check.outputs.play }}
     steps:
       - uses: actions/checkout@v5
       - id: check
+        env:
+          MESSAGE: ${{ github.event.head_commit.message }} # via env: never pasted into the script
+          PLAY_INPUT: ${{ inputs.play }}
         run: |
           VERSION=$(node -p "require('./app.json').expo.version")
-          if [[ "$GITHUB_REF" == refs/tags/v* || "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+          if [[ "$MESSAGE" == *"[play]"* || "$PLAY_INPUT" == true ]]; then
+            echo "play=true" >> "$GITHUB_OUTPUT"; echo "Google Play upload requested."
+            PLAY=true
+          fi
+          if [[ "$GITHUB_REF" == refs/tags/v* || "$GITHUB_EVENT_NAME" == workflow_dispatch || -n "${PLAY:-}" ]]; then
             echo "build=true" >> "$GITHUB_OUTPUT"; echo "Building on request."
           elif git ls-remote --exit-code --tags origin "refs/tags/v$VERSION" >/dev/null; then
             echo "build=false" >> "$GITHUB_OUTPUT"; echo "v$VERSION is already released: nothing to build."
@@ -101,6 +121,17 @@ jobs:
           JOON_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: ./gradlew assembleRelease --no-daemon -PreactNativeArchitectures=arm64-v8a
 
+      # Play takes an app bundle with every ABI; Play then serves each phone its own.
+      - name: Bundle for Google Play
+        if: needs.version.outputs.play == 'true'
+        working-directory: android
+        env:
+          JOON_KEYSTORE_PATH: ${{ steps.keystore.outputs.path }}
+          JOON_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          JOON_KEY_ALIAS: joon
+          JOON_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: ./gradlew bundleRelease --no-daemon
+
       - name: Verify signature and rename APK
         run: |
           APK=android/app/build/outputs/apk/release/app-release.apk
@@ -111,6 +142,25 @@ jobs:
           VERSION=$(node -p "require('./app.json').expo.version")
           mv "$APK" "joon-${VERSION}-${VERSION_CODE}.apk"
 
+      - name: Upload to Google Play
+        if: needs.version.outputs.play == 'true'
+        env:
+          PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+          MESSAGE: ${{ github.event.head_commit.message }}
+          TRACK: ${{ vars.PLAY_TRACK || 'internal' }}
+          STATUS: ${{ vars.PLAY_STATUS || 'completed' }}
+        run: |
+          if [ -z "$PLAY_SERVICE_ACCOUNT_JSON" ]; then
+            echo "::error::No PLAY_SERVICE_ACCOUNT_JSON secret: can't upload to Google Play."; exit 1
+          fi
+          AAB=android/app/build/outputs/bundle/release/app-release.aab
+          VERSION=$(node -p "require('./app.json').expo.version")
+          cp "$AAB" "joon-${VERSION}-${VERSION_CODE}.aab"
+          # What's new: the commit message without the [play] marker and trailer lines.
+          printf '%s\n' "$MESSAGE" | sed -e 's/\[play\]//g' -e '/^[A-Za-z-]*-[Bb]y:/d' \
+            | sed -e 's/[[:space:]]*$//' | awk 'NF || p { print; p = NF }' > "$RUNNER_TEMP/notes.txt"
+          scripts/play-upload.sh "$AAB" "$TRACK" "$STATUS" "$RUNNER_TEMP/notes.txt"
+
       - name: Remove keystore
         if: always()
         run: rm -f "$RUNNER_TEMP/release.jks"
@@ -118,7 +168,9 @@ jobs:
       - uses: actions/upload-artifact@v5
         with:
           name: joon-apk
-          path: joon-*.apk
+          path: |
+            joon-*.apk
+            joon-*.aab
 
       # New version in app.json (or a pushed v* tag) → tag + GitHub Release with the APK.
       # Uses the preinstalled gh CLI rather than a JavaScript action.
