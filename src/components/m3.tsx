@@ -2,7 +2,16 @@
 import Ionicons from '@expo/vector-icons/Ionicons';
 import type { ReactNode } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
-import Animated, { cubicBezier, type CSSTransitionProperties } from 'react-native-reanimated';
+import { useEffect, useState } from 'react';
+import Animated, {
+  cubicBezier,
+  Easing,
+  useAnimatedStyle,
+  useSharedValue,
+  withRepeat,
+  withTiming,
+  type CSSTransitionProperties,
+} from 'react-native-reanimated';
 import type { Theme } from '../theme';
 
 /**
@@ -239,4 +248,34 @@ const styles = StyleSheet.create({
   switchLabel: { fontSize: 16 },
   switchDetail: { fontSize: 13, marginTop: 2 },
   card: { borderRadius: 16, padding: 16, gap: 6 },
+});
+
+/**
+ * Material 3 linear progress indicator, indeterminate: a segment sweeps along the
+ * track on the UI thread. (Gemini responses carry no length, so there's no percentage
+ * to show; pair it with a byte count instead.)
+ */
+export function LinearProgress({ t, style }: { t: Theme; style?: object }) {
+  const [width, setWidth] = useState(0);
+  const x = useSharedValue(0);
+  useEffect(() => {
+    x.set(withRepeat(withTiming(1, { duration: 1100, easing: Easing.bezier(0.65, 0, 0.35, 1) }), -1, false));
+  }, [x]);
+  const segment = useAnimatedStyle(() => ({
+    width: width * 0.4,
+    transform: [{ translateX: -width * 0.4 + x.get() * width * 1.4 }],
+  }));
+  return (
+    <View
+      onLayout={(e) => setWidth(e.nativeEvent.layout.width)}
+      style={[progressStyles.track, { backgroundColor: t.accentSoft }, style]}
+    >
+      <Animated.View style={[progressStyles.segment, { backgroundColor: t.accent }, segment]} />
+    </View>
+  );
+}
+
+const progressStyles = StyleSheet.create({
+  track: { height: 4, borderRadius: 2, overflow: 'hidden' },
+  segment: { height: 4, borderRadius: 2 },
 });

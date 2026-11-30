@@ -46,3 +46,12 @@ export function cacheFile(base64: string, mime: string): string {
 }
 
 export const dataUri = (base64: string, mime: string) => `data:${mime.split(';')[0].trim()};base64,${base64}`;
+
+const VIDEO_EXT = /\.(mp4|m4v|webm|mkv|mov|ogv)$/i;
+
+/** Links worth offering "Download" for: images, audio, video, and Gopher binary items. */
+export function isDownloadable(url: string): boolean {
+  if (mediaKindOf(url)) return true;
+  if (url.startsWith('gopher://')) return '4569'.includes(parse(url).path.charAt(1) || '-');
+  return url.startsWith('gemini://') && VIDEO_EXT.test(parse(url).path);
+}

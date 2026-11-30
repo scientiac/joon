@@ -55,7 +55,7 @@ import { IdentitiesProvider, useIdentities } from './src/identities';
 import { log } from './src/log';
 import { SettingsProvider, useSettings } from './src/settings';
 import { ThemeProvider, useEnterSite, usePreviewColors, useTheme, useThemeFor } from './src/theme';
-import { dataUri, mediaKindOf } from './src/media';
+import { dataUri, isDownloadable, mediaKindOf } from './src/media';
 import { ago, getCached, pinCached, putCached } from './src/pageCache';
 import { displayUrl, fileName, isInternal, WELCOME_URL, withoutQuery } from './src/url';
 
@@ -184,7 +184,7 @@ function linesFor(page: Page | null): Line[] {
 
 function Browser({ home }: { home: string }) {
   const t = useTheme();
-  const { settings } = useSettings();
+  const { settings, update: updateSettings } = useSettings();
   // New tabs open the empty page (address field ready to type in), or the home
   // capsule with the navigator left closed when "Open home in new tabs" is on.
   const newTabUrl = settings.newTabHome && settings.home ? settings.home : WELCOME_URL;
@@ -434,7 +434,10 @@ function Browser({ home }: { home: string }) {
       }
       setMedia((m) => ({ ...m, [url]: { state: 'loading' } }));
       try {
-        const res = await fetchAny(url, clientCertFor);
+        // Bytes received so far drive the card's progress text (native transport only).
+        const onProgress = (bytes: number) =>
+          setMedia((m) => (m[url]?.state === 'loading' ? { ...m, [url]: { state: 'loading', bytes } } : m));
+        const res = await fetchAny(url, clientCertFor, onProgress);
         const mime = res.meta.toLowerCase();
         if (res.status >= 20 && res.status < 30 && res.bodyBase64 && mime.startsWith('image/')) {
           setMedia((m) => ({ ...m, [url]: { state: 'image', uri: dataUri(res.bodyBase64!, res.meta) } }));
@@ -488,6 +491,32 @@ function Browser({ home }: { home: string }) {
       if (!/cancel/i.test(String(e?.message))) Alert.alert("Couldn't save", String(e?.message ?? e));
     }
   }, []);
+  /** Long-press → Download: save what's already loaded, otherwise fetch it first. */
+  const download = useCallback(
+    async (href: string) => {
+      const loaded = media[href];
+      if (loaded?.state === 'image') {
+        const [, mime, base64] = /^data:([^;]+);base64,(.*)$/.exec(loaded.uri) ?? [];
+        if (base64) return saveBytes(fileName(href), base64, mime);
+      }
+      if (loaded?.state === 'audio') return saveBytes(fileName(href), loaded.base64, loaded.mime);
+      try {
+        const res = await fetchAny(href, clientCertFor);
+        if (res.status >= 20 && res.status < 30 && res.bodyBase64)
+          return saveBytes(fileName(href), res.bodyBase64, res.meta);
+        setToast({
+          id: Date.now(),
+          url: href,
+          title: 'Nothing to download',
+          detail: 'That link is a page, not a file.',
+          retry: false,
+        });
+      } catch (e: any) {
+        setToast({ id: Date.now(), url: href, ...describeError(e, href), full: `${href}\n${String(e?.message ?? e)}` });
+      }
+    },
+    [media, clientCertFor, saveBytes],
+  );
   const saveFile = useCallback((line: FileLine) => saveBytes(fileName(line.url), line.base64, line.mime), [saveBytes]);
   const saveViewed = useCallback(() => {
     if (!viewer) return;
@@ -605,6 +634,7 @@ function Browser({ home }: { home: string }) {
     collapseThen(() => {
       showNav(); // the ✓ (Done) must be visible
       setSelectAt(y);
+      if (!settings.selectHint) return; // "Don't show again" was chosen
       setToast({
         id: Date.now(),
         url: '',
@@ -613,9 +643,10 @@ function Browser({ home }: { home: string }) {
         title: 'Text selection',
         detail: 'Long-press to select. Tap ✓ when done.',
         retry: false,
+        action: { label: "Don't show again", onPress: () => updateSettings({ selectHint: false }) },
       });
     });
-  }, [lastY, collapseThen, showNav]);
+  }, [lastY, collapseThen, showNav, settings.selectHint, updateSettings]);
   const exitSelect = useCallback(() => {
     setSelectAt(null);
     setToast((current) => (current?.kind === 'info' ? null : current));
@@ -1340,6 +1371,7 @@ function Browser({ home }: { home: string }) {
           bookmarked={bookmarks.urls.has(menu.href)}
           onNewTab={isBrowsable(menu.href) ? () => newTab(menu.href) : undefined}
           onBookmark={isBrowsable(menu.href) ? () => bookmarks.toggle(menu.href, menu.label) : undefined}
+          onDownload={isDownloadable(menu.href) ? () => download(menu.href) : undefined}
           onCopy={() => Clipboard.setStringAsync(menu.href)}
           onShare={() => Share.share({ message: menu.href })}
           onClose={() => setMenu(null)}
