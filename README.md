@@ -1,6 +1,21 @@
-# Joon
+<p align="center">
+  <img src="assets/android-icon-foreground.png" width="168" alt="Joon's moon icon">
+</p>
 
-A minimal Android client for the [Gemini protocol](gemini://geminiprotocol.net/), built with Expo + React Native. No EAS: you develop in Expo Go and GitHub Actions builds the APK.
+<h1 align="center">Joon</h1>
+
+<p align="center">A Gemini browser for Android.</p>
+
+Joon is a minimal, Material You client for the [Gemini protocol](https://geminiprotocol.net/). The page fills the screen. Everything else lives in one floating navigator that unfolds when you need it.
+
+- Tabs you can swipe between, history, bookmarks, and find in page
+- Identities (client certificates): create, import, export, and choose per capsule
+- Trust-on-first-use server certificates, with a warning if one changes
+- Inline images and audio, downloads, ANSI-coloured preformatted text
+- Lagrange-style per-site colours, Material You, smooth light and dark switching
+- Sessions restore exactly where you left off, offline copies of visited pages
+
+Built with Expo and React Native, without EAS: develop in Expo Go, and GitHub Actions builds the signed APK.
 
 ## Develop (Expo Go)
 

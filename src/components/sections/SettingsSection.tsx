@@ -89,6 +89,15 @@ export function SettingsSection({ t, maxHeight }: { t: Theme; maxHeight: number 
             placeholderTextColor={t.muted}
           />
         </Group>
+
+        <SwitchRow
+          t={t}
+          label="Open home in new tabs"
+          detail={settings.home ? 'Instead of the empty page' : 'Set a home capsule first'}
+          value={!!settings.home && settings.newTabHome}
+          disabled={!settings.home}
+          onChange={(newTabHome) => update({ newTabHome })}
+        />
       </ScrollView>
     </View>
   );

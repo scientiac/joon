@@ -2,6 +2,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Clipboard from 'expo-clipboard';
 import { Directory } from 'expo-file-system';
 import { useFonts } from 'expo-font';
+import * as SplashScreen from 'expo-splash-screen';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
@@ -174,6 +175,9 @@ function linesFor(page: Page | null): Line[] {
 function Browser({ home }: { home: string }) {
   const t = useTheme();
   const { settings } = useSettings();
+  // New tabs open the empty page (address field ready to type in), or the home
+  // capsule with the navigator left closed when "Open home in new tabs" is on.
+  const newTabUrl = settings.newTabHome && settings.home ? settings.home : WELCOME_URL;
   const insets = useSafeAreaInsets();
   const reduced = useReducedMotion();
   const { items: visits, add: addVisit, clear: clearVisits } = useHistory();
@@ -564,6 +568,23 @@ function Browser({ home }: { home: string }) {
   }, [menu, viewer, section, open, close, goBack]);
 
   const lines = useMemo(() => linesFor(page), [page]);
+
+  // First page on screen (restored session, cache, network or the welcome page):
+  // let it paint one frame, then fade the native splash away over it.
+  const splashDone = useRef(false);
+  useEffect(() => {
+    if (splashDone.current || !page) return;
+    splashDone.current = true;
+    requestAnimationFrame(() => SplashScreen.hideAsync().catch(() => {}));
+  }, [page]);
+  useEffect(() => {
+    // Never keep the splash forever (e.g. a slow first network load with nothing cached).
+    const fallback = setTimeout(() => {
+      if (!splashDone.current) SplashScreen.hideAsync().catch(() => {});
+      splashDone.current = true;
+    }, 2500);
+    return () => clearTimeout(fallback);
+  }, []);
   const visited = useMemo(() => new Set(visits.map((v) => v.url)), [visits]);
   const pageTitle = useMemo(() => {
     if (isInternal(pageUrl)) return 'New tab';
@@ -711,7 +732,7 @@ function Browser({ home }: { home: string }) {
       if (!rest.length) {
         const fresh: TabState = {
           id: nextTabId.current++,
-          url: home,
+          url: newTabUrl,
           title: '',
           page: null,
           back: [],
@@ -722,7 +743,7 @@ function Browser({ home }: { home: string }) {
       }
       activate(rest[Math.min(index, rest.length - 1)], rest);
     },
-    [activeTab, tabs, activate, home],
+    [activeTab, tabs, activate, newTabUrl],
   );
 
   // --- Tab transitions: the page strip (current page with a neighbour panel on each
@@ -787,18 +808,24 @@ function Browser({ home }: { home: string }) {
     [tabs, activeTab, tabIndex, tabInfos, slide, commitSelect, close],
   );
   const newTab = useCallback(
-    (url?: string) => slide(1, { id: -1, url: url ?? home, title: url ? '' : 'New tab' }, () => commitNew(url)),
-    [slide, commitNew, home],
+    (url?: string) => {
+      const target = url ?? newTabUrl;
+      slide(1, { id: -1, url: target, title: isInternal(target) ? 'New tab' : '' }, () => {
+        commitNew(target);
+        if (isInternal(target)) setTimeout(() => openSection('history'), 120); // after the page settles
+      });
+    },
+    [slide, commitNew, newTabUrl, openSection],
   );
   const closeTab = useCallback(
     (id: number) => {
       if (id !== activeTab) return commitClose(id);
       const rest = tabInfos.filter((tab) => tab.id !== id);
-      if (!rest.length) return slide(1, { id: -1, url: home, title: 'New tab' }, () => commitClose(id));
+      if (!rest.length) return slide(1, { id: -1, url: newTabUrl, title: 'New tab' }, () => commitClose(id));
       const next = rest[Math.min(tabIndex, rest.length - 1)];
       slide(tabIndex < rest.length ? 1 : -1, next, () => commitClose(id));
     },
-    [activeTab, tabInfos, tabIndex, slide, commitClose, home],
+    [activeTab, tabInfos, tabIndex, slide, commitClose, newTabUrl],
   );
 
   // Swipe between tabs. Follows the finger; a short or slow drag springs back.
