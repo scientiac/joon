@@ -9,7 +9,12 @@ export type RawResponse = {
   certExpires?: number | null; // ms since epoch
 };
 
-declare class GeminiSocketModule extends NativeModule<{}> {
+type Events = {
+  /** Bytes received so far for the request with this progressId (no total: Gemini has no length). */
+  onProgress: (event: { id: string; bytes: number }) => void;
+};
+
+declare class GeminiSocketModule extends NativeModule<Events> {
   request(
     host: string,
     port: number,
@@ -17,6 +22,7 @@ declare class GeminiSocketModule extends NativeModule<{}> {
     timeoutMs: number,
     certPem: string | null,
     keyPem: string | null,
+    progressId: string | null,
   ): Promise<RawResponse>;
   /** Plain TCP (Gopher, Finger): send `payload`, read to EOF. */
   tcp(host: string, port: number, payload: string, timeoutMs: number): Promise<{ text: string; base64: string }>;

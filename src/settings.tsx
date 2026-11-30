@@ -11,6 +11,7 @@ export type Settings = {
   dynamicColor: boolean; // Material You (Android 12+)
   siteColors: boolean; // colour each capsule by its first letter
   newTabHome: boolean; // new tabs open the home capsule instead of the empty page
+  selectHint: boolean; // show the "Text selection" toast when entering select mode
   searchEngines: string[]; // gemini:// URLs that take the query after "?"
   searchEngine: string; // the one in use
 };
@@ -22,6 +23,7 @@ export const DEFAULTS: Settings = {
   dynamicColor: true,
   siteColors: false,
   newTabHome: false,
+  selectHint: true,
   searchEngines: ['gemini://gemini-search.mysh.dev/search'],
   searchEngine: 'gemini://gemini-search.mysh.dev/search',
 };

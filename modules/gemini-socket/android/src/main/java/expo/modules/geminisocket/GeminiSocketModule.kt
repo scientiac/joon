@@ -85,10 +85,14 @@ class GeminiSocketModule : Module() {
   override fun definition() = ModuleDefinition {
     Name("GeminiSocket")
 
+    // Download progress for a request that passed a progressId: { id, bytes } at most
+    // every 100 ms. Gemini has no Content-Length, so this is bytes received, not a percentage.
+    Events("onProgress")
+
     // Sends `<url>\r\n` to host:port over TLS and returns the response header and body.
     // When certPem/keyPem are given, they're presented as the client certificate.
     // AsyncFunction runs off the JS thread, so blocking I/O is fine here.
-    AsyncFunction("request") { host: String, port: Int, url: String, timeoutMs: Int, certPem: String?, keyPem: String? ->
+    AsyncFunction("request") { host: String, port: Int, url: String, timeoutMs: Int, certPem: String?, keyPem: String?, progressId: String? ->
       try {
         val context = if (certPem != null && keyPem != null) {
           SSLContext.getInstance("TLS").apply { init(keyManagersFor(certPem, keyPem), arrayOf(AcceptAll), SecureRandom()) }
@@ -115,11 +119,17 @@ class GeminiSocketModule : Module() {
           val input = s.inputStream
           val buf = ByteArrayOutputStream()
           val chunk = ByteArray(16 * 1024)
+          var lastProgress = 0L
           while (true) {
             val n = input.read(chunk)
             if (n < 0) break
             buf.write(chunk, 0, n)
             if (buf.size() > MAX_BYTES) break
+            val now = System.currentTimeMillis()
+            if (progressId != null && now - lastProgress >= 100) {
+              lastProgress = now
+              sendEvent("onProgress", mapOf("id" to progressId, "bytes" to buf.size().toDouble()))
+            }
           }
           val bytes = buf.toByteArray()
           val crlf = (0 until bytes.size - 1).firstOrNull { bytes[it] == '\r'.code.toByte() && bytes[it + 1] == '\n'.code.toByte() }

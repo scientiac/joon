@@ -12,6 +12,7 @@ export type Toast = {
   full?: string; // the complete error, shown when the toast is expanded
   retry: boolean;
   kind?: 'error' | 'info'; // info: a passing note (fades after INFO_MS); errors stay
+  action?: { label: string; onPress: () => void }; // e.g. "Don't show again" (also dismisses)
   icon?: keyof typeof Ionicons.glyphMap;
 };
 
@@ -89,6 +90,20 @@ export function ToastCard({
         </Pressable>
       </View>
 
+      {/* An action gets its own line under the message, so the toast never feels cramped. */}
+      {!expanded && toast.action && (
+        <View style={styles.actionRow}>
+          <TextButton
+            t={t}
+            label={toast.action.label}
+            onPress={() => {
+              toast.action!.onPress();
+              onDismiss();
+            }}
+          />
+        </View>
+      )}
+
       {expanded && (
         <View style={styles.body}>
           {!!full && (
@@ -134,6 +149,13 @@ const styles = StyleSheet.create({
   fullBox: { maxHeight: 200, borderRadius: 16 },
   full: { fontFamily: 'monospace', fontSize: 12, lineHeight: 18, padding: 12 },
   actions: { flexDirection: 'row', justifyContent: 'flex-end' },
+  actionRow: {
+    flexDirection: 'row',
+    justifyContent: 'flex-end',
+    paddingHorizontal: 6,
+    marginTop: -10,
+    paddingBottom: 4,
+  },
   textButton: { height: 44, paddingHorizontal: 14, justifyContent: 'center' },
   textButtonLabel: { fontSize: 14, fontWeight: '500' },
   flex: { flex: 1 },
