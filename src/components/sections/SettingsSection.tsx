@@ -1,6 +1,7 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { Linking, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { chooseDownloadFolder, downloadFolderName } from '../../downloads';
 import { normalizeUrl } from '../../gemini';
 import { useSettings, type TextSize, type ThemePref } from '../../settings';
 import { displayUrl } from '../../url';
@@ -100,6 +101,10 @@ export function SettingsSection({ t, maxHeight }: { t: Theme; maxHeight: number 
           onChange={(newTabHome) => update({ newTabHome })}
         />
 
+        <Group t={t} label="Downloads">
+          <DownloadFolder t={t} />
+        </Group>
+
         {/* Attribution the Twemoji licence (CC BY 4.0) requires. Full notices: NOTICE.md. */}
         <Pressable
           pressRetentionOffset={RETAIN}
@@ -112,6 +117,36 @@ export function SettingsSection({ t, maxHeight }: { t: Theme; maxHeight: number 
           </Text>
         </Pressable>
       </ScrollView>
+    </View>
+  );
+}
+
+/** Where downloads are saved: picked on the first download, changeable here. */
+function DownloadFolder({ t }: { t: Theme }) {
+  const [name, setName] = useState<string | null>(null);
+  useEffect(() => {
+    downloadFolderName().then(setName);
+  }, []);
+  const change = async () => {
+    const picked = await chooseDownloadFolder();
+    if (picked) setName(picked);
+  };
+  return (
+    <View style={[styles.engines, { borderColor: t.border }]}>
+      <Pressable
+        pressRetentionOffset={RETAIN}
+        onPress={change}
+        android_ripple={{ color: t.ripple }}
+        accessibilityRole="button"
+        accessibilityLabel={`Downloads folder: ${name ?? 'not chosen'}. Change`}
+        style={[styles.engine, styles.engineMain, { paddingRight: 16 }]}
+      >
+        <Ionicons name="folder-outline" size={20} color={t.muted} />
+        <Text numberOfLines={1} style={[styles.flex, { color: name ? t.fg : t.muted, fontSize: 15 }]}>
+          {name ?? 'Asked on first download'}
+        </Text>
+        <Text style={{ color: t.accent, fontSize: 14, fontWeight: '500' }}>Change</Text>
+      </Pressable>
     </View>
   );
 }

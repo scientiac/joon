@@ -4,7 +4,7 @@ import { parse } from './url';
 const IMAGE_EXT = /\.(png|jpe?g|gif|webp|bmp)$/i;
 const AUDIO_EXT = /\.(mp3|ogg|oga|opus|wav|flac|m4a|aac)$/i;
 
-export type MediaKind = 'image' | 'audio';
+export type MediaKind = 'image' | 'audio' | 'video';
 
 /** Guess from the link alone, so media links get their own UI before anything is fetched. */
 export function mediaKindOf(url: string): MediaKind | null {
@@ -13,12 +13,14 @@ export function mediaKindOf(url: string): MediaKind | null {
     const type = parse(url).path.charAt(1);
     if (type === 'g' || type === 'I' || type === 'p') return 'image';
     if (type === 's') return 'audio';
+    if (type === ';') return 'video';
     return null;
   }
   if (!url.startsWith('gemini://')) return null;
   const path = parse(url).path;
   if (IMAGE_EXT.test(path)) return 'image';
   if (AUDIO_EXT.test(path)) return 'audio';
+  if (VIDEO_EXT.test(path)) return 'video';
   return null;
 }
 
@@ -32,6 +34,11 @@ const EXT_FOR: Record<string, string> = {
   'audio/flac': 'flac',
   'audio/mp4': 'm4a',
   'audio/aac': 'aac',
+  'video/mp4': 'mp4',
+  'video/webm': 'webm',
+  'video/quicktime': 'mov',
+  'video/x-matroska': 'mkv',
+  'video/ogg': 'ogv',
 };
 
 let counter = 0;
@@ -52,6 +59,5 @@ const VIDEO_EXT = /\.(mp4|m4v|webm|mkv|mov|ogv)$/i;
 /** Links worth offering "Download" for: images, audio, video, and Gopher binary items. */
 export function isDownloadable(url: string): boolean {
   if (mediaKindOf(url)) return true;
-  if (url.startsWith('gopher://')) return '4569'.includes(parse(url).path.charAt(1) || '-');
-  return url.startsWith('gemini://') && VIDEO_EXT.test(parse(url).path);
+  return url.startsWith('gopher://') && '4569'.includes(parse(url).path.charAt(1) || '-');
 }

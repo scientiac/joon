@@ -4,6 +4,8 @@
 //   POST /__gemini          { url, cert?, key? }  ->  { header, body, bodyBase64 }
 //   POST /__gemini/keygen                         ->  { key }   (RSA-2048, PKCS#8 PEM)
 //   POST /__gemini/tcp      { host, port, payload } ->  { text, base64 }   (Gopher, Finger)
+//   POST /__gemini/stream   { url, cert?, key? }  ->  chunked text: a JSON line (header and
+//                           certificate), then the body as it arrives, until either side closes
 //
 // Identity keys travel over your LAN in plain HTTP here. That's acceptable for
 // development only; the release build never sends them anywhere.
@@ -11,7 +13,7 @@ const crypto = require('node:crypto');
 const net = require('node:net');
 const tls = require('node:tls');
 
-const MAX_BYTES = 8 * 1024 * 1024;
+const MAX_BYTES = 32 * 1024 * 1024; // room for short videos
 
 // Some capsules' TLS 1.3 is broken (they answer the handshake with alert 50,
 // "decode error") but TLS 1.2 works. Retry those once on 1.2 and remember them.
@@ -143,8 +145,62 @@ function tcpRequest({ host, port, payload }, timeoutMs = 15000) {
   });
 }
 
+/** A response that never ends (chat rooms, live feeds), piped through as it arrives. */
+function streamRequest(req, res, { url, cert, key }) {
+  const u = new URL(url);
+  const host = u.hostname;
+  const socket = tls.connect({
+    host,
+    port: Number(u.port || 1965),
+    servername: host,
+    rejectUnauthorized: false,
+    minVersion: 'TLSv1.2',
+    ...(tls12Hosts.has(host) ? { maxVersion: 'TLSv1.2' } : {}),
+    ...(cert && key ? { cert, key } : {}),
+  });
+  let head = Buffer.alloc(0);
+  let started = false;
+  socket.setTimeout(15000, () => !started && socket.destroy(new Error('Timed out')));
+  socket.on('secureConnect', () => socket.write(url + '\r\n'));
+  socket.on('data', (c) => {
+    try {
+      if (started) return res.write(c);
+      head = Buffer.concat([head, c]);
+      const i = head.indexOf('\r\n');
+      if (i < 0) return;
+      started = true;
+      socket.setTimeout(0); // from here on, silence just means nothing new yet
+      const presented = socket.getPeerCertificate();
+      res.statusCode = 200;
+      res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache');
+      res.write(
+        JSON.stringify({
+          header: head.subarray(0, i).toString('utf8'),
+          certFingerprint: presented?.fingerprint256 ?? null,
+          certExpires: presented?.valid_to ? Date.parse(presented.valid_to) : null,
+        }) + '\n',
+      );
+      if (head.length > i + 2) res.write(head.subarray(i + 2));
+      console.log(`[stream] open ${url}`);
+    } catch (e) {
+      socket.destroy(e);
+    }
+  });
+  socket.on('error', (e) => {
+    console.log(`[stream] ERR ${e.message}`);
+    if (!started && !res.headersSent) send(res, 502, { error: e.message });
+  });
+  socket.on('close', () => res.end());
+  res.on('close', () => socket.destroy()); // the app closed the stream
+}
+
 async function geminiBridge(req, res) {
   try {
+    if (req.url.startsWith('/__gemini/stream')) {
+      const body = await readJson(req);
+      return streamRequest(req, res, body);
+    }
     if (req.url.startsWith('/__gemini/tcp')) {
       const body = await readJson(req);
       const out = await tcpRequest(body);

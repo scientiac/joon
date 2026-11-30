@@ -10,6 +10,8 @@ import {
   View,
   useWindowDimensions,
   type FlatList,
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
   type TextStyle,
   type ViewStyle,
 } from 'react-native';
@@ -24,7 +26,7 @@ import type { Theme } from '../theme';
 import { mediaKindOf } from '../media';
 import { displayUrl, fileName } from '../url';
 import { Button } from './m3';
-import { AudioPlayerView, FittedImage, MediaCard, type MediaState } from './media';
+import { AudioPlayerView, FittedImage, MediaCard, VideoPlayerView, type MediaState } from './media';
 
 export type FileLine = Extract<Line, { kind: 'file' }>;
 
@@ -48,6 +50,7 @@ type Props = {
   canRefresh: boolean; // built-in pages have nothing to refresh
   onReady?: () => void; // the page is on screen at its final scroll position
   find?: Find;
+  follow?: boolean; // a live stream: stay at the newest line while you're at the bottom
 };
 
 /** Find in page: highlight `query`; the active match is occurrence `occ` on line `line`. */
@@ -72,7 +75,13 @@ type Ctx = Pick<
 export const GemView = memo(
   forwardRef<FlatList<Line> | null, Props>(function GemView(props, ref) {
     const { lines, t, pageHost, visited, media, onMedia, onView, onLink, onLinkMenu, onSaveFile, onSelectText } = props;
-    const { onScroll, contentStyle, refreshing, onRefresh, restoreY, find, canRefresh, onReady } = props;
+    const { onScroll, contentStyle, refreshing, onRefresh, restoreY, find, canRefresh, onReady, follow } = props;
+    // Following: at the bottom when the page last stopped scrolling (a stream starts there).
+    const atEnd = useRef(true);
+    const trackEnd = (e: NativeSyntheticEvent<NativeScrollEvent>) => {
+      const { contentOffset, layoutMeasurement, contentSize } = e.nativeEvent;
+      atEnd.current = contentOffset.y + layoutMeasurement.height >= contentSize.height - 80;
+    };
     const list = useRef<FlatList<Line>>(null);
     const restored = useRef(!restoreY);
     // A page returning to a saved position stays invisible until it's scrolled
@@ -115,7 +124,10 @@ export const GemView = memo(
           windowSize={9}
           removeClippedSubviews // Android: detach off-screen rows on long pages
           // Returning to a page: jump to the saved position as soon as there's room, then reveal.
+          onScrollEndDrag={follow ? trackEnd : undefined}
+          onMomentumScrollEnd={follow ? trackEnd : undefined}
           onContentSizeChange={(_, h) => {
+            if (follow && atEnd.current) list.current?.scrollToEnd({ animated: true });
             if (!restored.current && restoreY && h > restoreY) {
               restored.current = true;
               list.current?.scrollToOffset({ offset: restoreY, animated: false });
@@ -239,6 +251,8 @@ const GemLine = memo(function GemLine({ line, index, ctx }: { line: Line; index:
           <AudioPlayerView t={t} base64={line.base64} mime={line.mime} />
         </View>
       );
+    case 'video':
+      return <VideoPlayerView base64={line.base64} mime={line.mime} style={styles.image} />;
     case 'file':
       return (
         <View style={[styles.file, { backgroundColor: t.surface }]}>

@@ -1,8 +1,17 @@
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { useAudioPlayer, useAudioPlayerStatus, type AudioPlayer } from 'expo-audio';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Image, Pressable, StyleSheet, Text, View } from 'react-native';
-import Animated, { FadeIn, FadeOut } from 'react-native-reanimated';
+import { ActivityIndicator, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import {
+  GestureDetector,
+  usePanGesture,
+  usePinchGesture,
+  useSimultaneousGestures,
+  useTapGesture,
+} from 'react-native-gesture-handler';
+import { Image as ExpoImage } from 'expo-image';
+import { useVideoPlayer, VideoView } from 'expo-video';
+import Animated, { FadeIn, FadeOut, useAnimatedStyle, useSharedValue, withSpring } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { cacheFile, type MediaKind } from '../media';
 import { LinearProgress } from './m3';
@@ -13,10 +22,11 @@ export type MediaState =
   | { state: 'loading'; bytes?: number } // bytes received so far (native transport)
   | { state: 'image'; uri: string }
   | { state: 'audio'; base64: string; mime: string }
+  | { state: 'video'; base64: string; mime: string }
   | { state: 'error'; message: string };
 
 /**
- * An image or audio link, shown as a card instead of a bare link. Tap the card to
+ * An image, audio or video link, shown as a card instead of a bare link. Tap the card to
  * preview the image or start the audio right there; tap again to put it away.
  */
 export function MediaCard({
@@ -49,13 +59,13 @@ export function MediaCard({
         onLongPress={(e) => onMenu({ x: e.nativeEvent.pageX, y: e.nativeEvent.pageY })}
         android_ripple={{ color: t.ripple }}
         accessibilityRole="button"
-        accessibilityLabel={`${kind === 'image' ? 'Image' : 'Audio'}: ${label}`}
+        accessibilityLabel={`${KIND_LABEL[kind]}: ${label}`}
         accessibilityState={{ expanded: !!open }}
         style={styles.header}
       >
         <View style={[styles.tile, { backgroundColor: t.accentSoft }]}>
           <Ionicons
-            name={kind === 'image' ? 'image-outline' : 'musical-notes-outline'}
+            name={KIND_ICON[kind]}
             size={20}
             color={t.onAccentSoft}
           />
@@ -70,7 +80,7 @@ export function MediaCard({
         </View>
         {media?.state === 'loading' ? (
           <View style={styles.round} /> // the progress bar below says it's loading
-        ) : kind === 'audio' && !open ? (
+        ) : kind !== 'image' && !open ? (
           <View style={[styles.round, { backgroundColor: t.accent }]}>
             <Ionicons name="play" size={18} color={t.onAccent} style={styles.playNudge} />
           </View>
@@ -96,24 +106,70 @@ export function MediaCard({
           <AudioPlayerView t={t} base64={media.base64} mime={media.mime} autoPlay />
         </Animated.View>
       )}
+      {media?.state === 'video' && (
+        <Animated.View entering={FadeIn.duration(200)} style={styles.videoWrap}>
+          <VideoPlayerView base64={media.base64} mime={media.mime} autoPlay style={styles.video} />
+        </Animated.View>
+      )}
       {media?.state === 'error' && <Text style={[styles.error, { color: t.error }]}>{media.message}</Text>}
     </View>
   );
 }
 
-/** An image at full width, keeping its aspect ratio. */
+const KIND_ICON = { image: 'image-outline', audio: 'musical-notes-outline', video: 'film-outline' } as const;
+const KIND_LABEL = { image: 'Image', audio: 'Audio', video: 'Video' } as const;
+
+/**
+ * An image at full width, keeping its aspect ratio. expo-image, not React Native's
+ * Image: it animates GIFs and WebP, and shows images at once (no fade-in).
+ */
 export function FittedImage({ uri, style }: { uri: string; style?: object }) {
   const [ratio, setRatio] = useState<number | null>(null);
   return (
-    <Image
+    <ExpoImage
       source={{ uri }}
-      resizeMode="contain"
-      fadeDuration={0} // Android fades every image in by default; inline media should just be there
+      contentFit="contain"
+      transition={0}
       onLoad={(e) => {
-        const { width, height } = e.nativeEvent.source;
+        const { width, height } = e.source;
         if (width && height) setRatio(width / height);
       }}
       style={[{ width: '100%', aspectRatio: ratio ?? 1.5 }, style]}
+    />
+  );
+}
+
+/** Video with the system's own controls (play, seek, full screen). Players want a file. */
+export function VideoPlayerView({
+  base64,
+  mime,
+  autoPlay,
+  style,
+}: {
+  base64: string;
+  mime: string;
+  autoPlay?: boolean;
+  style?: object;
+}) {
+  const uri = useMemo(() => cacheFile(base64, mime), [base64, mime]);
+  const [ratio, setRatio] = useState(16 / 9);
+  const player = useVideoPlayer(uri, (p) => {
+    if (autoPlay) p.play();
+  });
+  useEffect(() => {
+    const sub = player.addListener('videoTrackChange', ({ videoTrack }) => {
+      const size = videoTrack?.size;
+      if (size?.width && size.height) setRatio(size.width / size.height);
+    });
+    return () => sub.remove();
+  }, [player]);
+  return (
+    <VideoView
+      player={player}
+      nativeControls
+      contentFit="contain"
+      fullscreenOptions={{ enable: true }}
+      style={[{ width: '100%', aspectRatio: ratio, backgroundColor: '#000' }, style]}
     />
   );
 }
@@ -218,18 +274,158 @@ export function AudioPlayerView({
   );
 }
 
-/** Full-screen image: tap anywhere or ✕ to close, save to keep it. */
-export function ImageViewer({ uri, onClose, onSave }: { uri: string; onClose: () => void; onSave: () => void }) {
+const MAX_ZOOM = 5;
+const DOUBLE_TAP_ZOOM = 2.5;
+
+/**
+ * Full-screen image. Pinch to zoom (around your fingers), drag to look around while
+ * zoomed, double-tap to zoom in there or back out. ✕ or back closes; save keeps it
+ * (the button turns into a check: toasts sit underneath the viewer).
+ */
+export function ImageViewer({
+  uri,
+  onClose,
+  onSave,
+}: {
+  uri: string;
+  onClose: () => void;
+  onSave: () => Promise<boolean>;
+}) {
+  const [saved, setSaved] = useState<'idle' | 'saving' | 'done'>('idle');
+  const save = async () => {
+    if (saved !== 'idle') return;
+    setSaved('saving');
+    const ok = await onSave();
+    setSaved(ok ? 'done' : 'idle');
+  };
   const insets = useSafeAreaInsets();
   useBarOverride('#000000', true); // black bars behind the full-screen image
+  const { width: W, height: H } = useWindowDimensions();
+  // The image's size on screen at 1x ("contain"), to know how far it can be dragged.
+  const fitW = useSharedValue(W);
+  const fitH = useSharedValue(H);
+  const scale = useSharedValue(1);
+  const tx = useSharedValue(0);
+  const ty = useSharedValue(0);
+  const start = useSharedValue({ scale: 1, x: 0, y: 0 });
+
+  const settle = { duration: 280, dampingRatio: 1 };
+  // Keep the zoomed image covering the screen: no dragging it off into black.
+  const clampTo = (x: number, y: number, s: number) => {
+    'worklet';
+    const maxX = Math.max(0, (fitW.get() * s - W) / 2);
+    const maxY = Math.max(0, (fitH.get() * s - H) / 2);
+    return { x: Math.min(maxX, Math.max(-maxX, x)), y: Math.min(maxY, Math.max(-maxY, y)) };
+  };
+  const snapBack = () => {
+    'worklet';
+    if (scale.get() <= 1) {
+      scale.set(withSpring(1, settle));
+      tx.set(withSpring(0, settle));
+      ty.set(withSpring(0, settle));
+      return;
+    }
+    if (scale.get() > MAX_ZOOM) scale.set(withSpring(MAX_ZOOM, settle));
+    const { x, y } = clampTo(tx.get(), ty.get(), Math.min(scale.get(), MAX_ZOOM));
+    tx.set(withSpring(x, settle));
+    ty.set(withSpring(y, settle));
+  };
+
+  const pinch = usePinchGesture({
+    onBegin: () => {
+      'worklet';
+      start.set({ scale: scale.get(), x: tx.get(), y: ty.get() });
+    },
+    onUpdate: (e) => {
+      'worklet';
+      const from = start.get();
+      // A little give past the limits, settled on release.
+      const next = Math.min(MAX_ZOOM * 1.3, Math.max(0.7, from.scale * e.scale));
+      // Zoom around the fingers: the point under them stays under them.
+      const fx = e.focalX - W / 2;
+      const fy = e.focalY - H / 2;
+      const k = next / from.scale;
+      scale.set(next);
+      tx.set(fx - (fx - from.x) * k);
+      ty.set(fy - (fy - from.y) * k);
+    },
+    onDeactivate: snapBack,
+  });
+
+  const pan = usePanGesture({
+    minPointers: 1,
+    onBegin: () => {
+      'worklet';
+      start.set({ scale: scale.get(), x: tx.get(), y: ty.get() });
+    },
+    onUpdate: (e) => {
+      'worklet';
+      if (scale.get() <= 1) return; // nothing to look around at 1x
+      tx.set(start.get().x + e.translationX);
+      ty.set(start.get().y + e.translationY);
+    },
+    onDeactivate: (e) => {
+      'worklet';
+      if (scale.get() <= 1) return;
+      // Carry the flick a little, then keep it within the image.
+      tx.set(tx.get() + e.velocityX * 0.08);
+      ty.set(ty.get() + e.velocityY * 0.08);
+      snapBack();
+    },
+  });
+
+  const doubleTap = useTapGesture({
+    numberOfTaps: 2,
+    onActivate: (e) => {
+      'worklet';
+      if (scale.get() > 1.05) {
+        scale.set(withSpring(1, settle));
+        tx.set(withSpring(0, settle));
+        ty.set(withSpring(0, settle));
+        return;
+      }
+      // Zoom in on the tapped point.
+      const s = DOUBLE_TAP_ZOOM;
+      const { x, y } = clampTo(-(e.x - W / 2) * (s - 1), -(e.y - H / 2) * (s - 1), s);
+      scale.set(withSpring(s, settle));
+      tx.set(withSpring(x, settle));
+      ty.set(withSpring(y, settle));
+    },
+  });
+  const gesture = useSimultaneousGestures(pinch, pan, doubleTap);
+
+  const imageStyle = useAnimatedStyle(() => ({
+    transform: [{ translateX: tx.get() }, { translateY: ty.get() }, { scale: scale.get() }],
+  }));
+
   return (
     <Animated.View entering={FadeIn.duration(180)} exiting={FadeOut.duration(150)} style={styles.viewer}>
-      <Pressable style={StyleSheet.absoluteFill} onPress={onClose} accessibilityLabel="Close image">
-        <Image source={{ uri }} resizeMode="contain" style={styles.viewerImage} />
-      </Pressable>
+      <GestureDetector gesture={gesture}>
+        <Animated.View style={StyleSheet.absoluteFill} accessibilityLabel="Image">
+          <Animated.View style={[StyleSheet.absoluteFill, imageStyle]}>
+            <ExpoImage
+              source={{ uri }}
+              contentFit="contain"
+              transition={0}
+              onLoad={(e) => {
+                const { width, height } = e.source;
+                if (!width || !height) return;
+                const fit = Math.min(W / width, H / height);
+                fitW.set(width * fit);
+                fitH.set(height * fit);
+              }}
+              style={styles.viewerImage}
+            />
+          </Animated.View>
+        </Animated.View>
+      </GestureDetector>
       <View style={[styles.viewerBar, { top: insets.top + 8 }]}>
         <ViewerButton icon="close" label="Close" onPress={onClose} />
-        <ViewerButton icon="download-outline" label="Save image" onPress={onSave} />
+        <ViewerButton
+          icon={saved === 'done' ? 'checkmark' : 'download-outline'}
+          label={saved === 'done' ? 'Saved' : 'Save image'}
+          onPress={save}
+        />
       </View>
     </Animated.View>
   );
@@ -279,6 +475,8 @@ const styles = StyleSheet.create({
   playNudge: { marginLeft: 2 }, // the play triangle looks off-centre without it
   preview: { backgroundColor: 'transparent' },
   playerWrap: { paddingHorizontal: 12, paddingBottom: 12 },
+  videoWrap: { paddingHorizontal: 12, paddingBottom: 12 },
+  video: { borderRadius: 12, overflow: 'hidden' },
   player: { flexDirection: 'row', alignItems: 'center', gap: 14 },
   trackHit: { height: 20, justifyContent: 'center' },
   track: { height: 4, borderRadius: 2, overflow: 'hidden' },

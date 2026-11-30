@@ -12,6 +12,14 @@ export type RawResponse = {
 type Events = {
   /** Bytes received so far for the request with this progressId (no total: Gemini has no length). */
   onProgress: (event: { id: string; bytes: number }) => void;
+  /** A stream's header (first event, with the server certificate), then text as it arrives. */
+  onStream: (event: {
+    id: string;
+    header?: string;
+    text?: string;
+    certFingerprint?: string | null;
+    certExpires?: number | null;
+  }) => void;
 };
 
 declare class GeminiSocketModule extends NativeModule<Events> {
@@ -24,6 +32,17 @@ declare class GeminiSocketModule extends NativeModule<Events> {
     keyPem: string | null,
     progressId: string | null,
   ): Promise<RawResponse>;
+  /** A response that never ends: events arrive as onStream; resolves when it closes. */
+  stream(
+    host: string,
+    port: number,
+    url: string,
+    timeoutMs: number,
+    certPem: string | null,
+    keyPem: string | null,
+    id: string,
+  ): Promise<null>;
+  cancelStream(id: string): void;
   /** Plain TCP (Gopher, Finger): send `payload`, read to EOF. */
   tcp(host: string, port: number, payload: string, timeoutMs: number): Promise<{ text: string; base64: string }>;
   /** RSA-2048 private key, PKCS#8 PEM. */

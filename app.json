@@ -2,7 +2,7 @@
   "expo": {
     "name": "Joon",
     "slug": "joon",
-    "version": "1.4.4",
+    "version": "1.5.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "automatic",
@@ -14,7 +14,27 @@
         "monochromeImage": "./assets/android-icon-monochrome.png"
       },
       "predictiveBackGestureEnabled": false,
-      "package": "space.scientiac.joon"
+      "package": "space.scientiac.joon",
+      "intentFilters": [
+        {
+          "action": "VIEW",
+          "category": [
+            "BROWSABLE",
+            "DEFAULT"
+          ],
+          "data": [
+            {
+              "scheme": "gemini"
+            },
+            {
+              "scheme": "gopher"
+            },
+            {
+              "scheme": "finger"
+            }
+          ]
+        }
+      ]
     },
     "plugins": [
       "expo-font",

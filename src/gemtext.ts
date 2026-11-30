@@ -10,6 +10,7 @@ export type Line =
   | { kind: 'welcome' } // the built-in new-tab page
   | { kind: 'image'; uri: string }
   | { kind: 'audio'; url: string; mime: string; base64: string }
+  | { kind: 'video'; url: string; mime: string; base64: string }
   | { kind: 'file'; url: string; mime: string; base64: string };
 
 /** Parse text/gemini into typed lines. */

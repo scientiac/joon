@@ -18,9 +18,11 @@ Joon is a minimal, Material You client for the [Gemini protocol](https://geminip
 - Tabs you can swipe between, history, bookmarks, and find in page
 - Identities (client certificates): create, import, export, and choose per capsule
 - Trust-on-first-use server certificates, with a warning if one changes
-- Inline images and audio, downloads, ANSI-coloured preformatted text
+- Inline images (animated GIFs too), audio and video, zoomable full-screen images, downloads, ANSI-coloured preformatted text
 - Lagrange-style per-site colours, Material You, smooth light and dark switching
 - Sessions restore exactly where you left off, offline copies of visited pages
+- Live streams (like chat rooms) in their own tab, connected while you post from another
+- Opens gemini://, gopher:// and finger:// links from other apps
 
 Built with Expo and React Native, without EAS: develop in Expo Go, and GitHub Actions builds the signed APK.
 
