@@ -1,11 +1,9 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Clipboard from 'expo-clipboard';
-import { Directory } from 'expo-file-system';
 import { useFonts } from 'expo-font';
 import * as SplashScreen from 'expo-splash-screen';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Alert,
   AppState,
   BackHandler,
   Keyboard,
@@ -48,7 +46,8 @@ import { useBookmarks } from './src/bookmarks';
 import { fetchAny, GOPHER_MENU, isBrowsable, parseGopherMenu } from './src/protocols';
 import { CertChanged, trustCert } from './src/tofu';
 import { fontAssets } from './src/fonts';
-import { addressTarget, fetchGemini, resolveUrl, type GeminiResponse } from './src/gemini';
+import { addressTarget, fetchGemini, resolveUrl, transport, type GeminiResponse } from './src/gemini';
+import { closeStream, dropStream, openStream, streamIds, streamOf, useStreamVersion } from './src/streams';
 import { parseGemtext, type Line } from './src/gemtext';
 import { useHistory } from './src/history';
 import { IdentitiesProvider, useIdentities } from './src/identities';
@@ -57,11 +56,13 @@ import { SettingsProvider, useSettings } from './src/settings';
 import { ThemeProvider, useEnterSite, usePreviewColors, useTheme, useThemeFor } from './src/theme';
 import { dataUri, isDownloadable, mediaKindOf } from './src/media';
 import { ago, getCached, pinCached, putCached } from './src/pageCache';
+import { saveDownload } from './src/downloads';
 import { displayUrl, fileName, isInternal, WELCOME_URL, withoutQuery } from './src/url';
 
 const EASE_OUT = Easing.bezier(0.23, 1, 0.32, 1);
 const EASE_PAGE = Easing.bezier(0.32, 0.72, 0, 1); // page-turn: quick start, long gentle settle
 const COLLAPSE_MS = 260;
+const STREAM_OFFER_MS = 5000; // still loading after this long: offer to open it as a live stream
 const BACK_EDGE = 32; // dp: Android's back-gesture zones at each screen edge
 const HOLD_MS = 350; // a drag that starts after holding this long is text selection // let the navigator fold into the circle before the page moves
 
@@ -82,6 +83,7 @@ type Page = {
   restoreY?: number;
   cached?: { at: number; offline: boolean };
   noFade?: boolean; // arrived by a tab slide: it was already visible beside the page, so no fade-in
+  stream?: string; // a live stream (streams.ts): the body is whatever has arrived so far
 } & ({ state: 'error'; message: string } | { state: 'done'; res: GeminiResponse });
 /**
  * Back/forward entries. In memory they keep the whole page (instant, no refetch);
@@ -149,6 +151,27 @@ function Gate() {
   return <Browser home={settings.home || WELCOME_URL} />;
 }
 
+/** A live stream: how it's doing on top, then everything received so far. */
+function streamLines(page: Page): Line[] {
+  const s = streamOf(page.stream!);
+  if (!s) return [{ kind: 'notice', text: 'Stream closed · pull to reconnect' }];
+  const status =
+    s.state === 'connecting'
+      ? 'Connecting…'
+      : s.state === 'live'
+        ? 'Live · stays connected in other tabs'
+        : s.state === 'closed'
+          ? 'Disconnected · pull to reconnect'
+          : `${describeError(s.error ?? '', s.url).title} · pull to reconnect`;
+  const meta = (s.header ?? '').slice(3).trim().toLowerCase();
+  const body =
+    meta === '' || meta.startsWith('text/gemini')
+      ? parseGemtext(s.text).map((l) => (l.kind === 'link' ? { ...l, href: resolveUrl(l.url, page.url) } : l))
+      : // Plain text (chat lines): one wrapped line each, not one wide preformatted block.
+        s.text.split('\n').map((text): Line => ({ kind: 'text', text }));
+  return [{ kind: 'notice', text: status }, ...body];
+}
+
 function linesFor(page: Page | null): Line[] {
   if (!page) return [];
   if (isInternal(page.url)) return [{ kind: 'welcome' }];
@@ -157,6 +180,7 @@ function linesFor(page: Page | null): Line[] {
     const note = `${cached.offline ? 'Offline copy' : 'Saved copy'} · ${ago(cached.at)} · pull to refresh`;
     return [{ kind: 'notice', text: note }, ...linesFor(rest)];
   }
+  if (page.stream) return streamLines(page);
   if (page.state === 'error') {
     const problem = describeError(page.message, page.url);
     return [
@@ -178,6 +202,8 @@ function linesFor(page: Page | null): Line[] {
   if (bodyBase64 && mime.startsWith('image/')) return [{ kind: 'image', uri: dataUri(bodyBase64, meta) }];
   if (bodyBase64 && mime.startsWith('audio/'))
     return [{ kind: 'audio', url: page.url, mime: meta, base64: bodyBase64 }];
+  if (bodyBase64 && mime.startsWith('video/'))
+    return [{ kind: 'video', url: page.url, mime: meta, base64: bodyBase64 }];
   if (bodyBase64) return [{ kind: 'file', url: page.url, mime: meta, base64: bodyBase64 }];
   return [{ kind: 'text', text: `Can't display ${meta}.` }];
 }
@@ -224,6 +250,9 @@ function Browser({ home }: { home: string }) {
     if (toast) showNavRef.current();
   }, [toast]);
   const reqId = useRef(0);
+  const offeredFor = useRef(0); // the request the "keeps streaming" offer is about
+  const openLiveRef = useRef<(url: string) => void>(() => {});
+  const streamVersion = useStreamVersion(); // live streams re-render their page as text arrives
   const neighbourPagesRef = useRef<Record<string, Page>>({});
   const openRef = useRef(false);
   openRef.current = open;
@@ -329,9 +358,34 @@ function Browser({ home }: { home: string }) {
       setLoadingUrl(url);
       setInput(null);
       setCertRequest(null);
+      // A page still arriving after a few seconds may never end (a chat room's stream).
+      // Offer to open it live in its own tab. Natively only once the server has started
+      // answering; the dev bridge can't tell, so there it's just slow.
+      let received = 0;
+      const offer = url.startsWith('gemini://')
+        ? setTimeout(() => {
+            if (id !== reqId.current || (transport === 'native' && !received)) return;
+            offeredFor.current = id;
+            setToast({
+              id,
+              url,
+              kind: 'offer',
+              icon: 'radio-outline',
+              title: 'This page keeps streaming',
+              detail: 'It may never finish loading.',
+              retry: false,
+              action: { label: 'Open live in new tab', onPress: () => openLiveRef.current(url) },
+            });
+          }, STREAM_OFFER_MS)
+        : null;
+      const settled = () => {
+        if (offer) clearTimeout(offer);
+        setToast((current) => (current?.kind === 'offer' && current.id === id ? null : current));
+      };
       try {
-        const res = await fetchAny(url, clientCertFor);
+        const res = await fetchAny(url, clientCertFor, (bytes) => (received = bytes));
         if (id !== reqId.current) return;
+        settled();
         // Requests keep the current page on screen and ask inside the navigator.
         if (res.status >= 10 && res.status < 20) {
           setInput({ url: res.url, status: res.status, meta: res.meta });
@@ -363,6 +417,13 @@ function Browser({ home }: { home: string }) {
         }
       } catch (e: any) {
         if (id !== reqId.current) return;
+        if (offer) clearTimeout(offer);
+        if (offeredFor.current === id) {
+          // A stream timing out: the offer to open it live says it better than an error.
+          setLoadingUrl(null);
+          setRefreshing(false);
+          return;
+        }
         if (e instanceof CertChanged) {
           // TOFU: the capsule's certificate changed unexpectedly. Ask before loading anything.
           const { host, known, fingerprint, expires } = e;
@@ -443,6 +504,8 @@ function Browser({ home }: { home: string }) {
           setMedia((m) => ({ ...m, [url]: { state: 'image', uri: dataUri(res.bodyBase64!, res.meta) } }));
         } else if (res.status >= 20 && res.status < 30 && res.bodyBase64 && mime.startsWith('audio/')) {
           setMedia((m) => ({ ...m, [url]: { state: 'audio', base64: res.bodyBase64!, mime: res.meta } }));
+        } else if (res.status >= 20 && res.status < 30 && res.bodyBase64 && mime.startsWith('video/')) {
+          setMedia((m) => ({ ...m, [url]: { state: 'video', base64: res.bodyBase64!, mime: res.meta } }));
         } else {
           setMedia(({ [url]: _, ...rest }) => rest);
           load(url); // not media after all (or a request): handle it like any link
@@ -481,14 +544,35 @@ function Browser({ home }: { home: string }) {
     [],
   );
 
-  const saveBytes = useCallback(async (name: string, base64: string, mime: string) => {
+  // Saved files land in the remembered downloads folder (Settings → Downloads changes it).
+  // `quiet`: the caller shows its own confirmation (the image viewer covers the toasts).
+  const saveBytes = useCallback(async (name: string, base64: string, mime: string, quiet = false) => {
     try {
-      const dir = await Directory.pickDirectoryAsync();
-      const file = dir.createFile(name, mime.split(';')[0] || 'application/octet-stream');
-      await file.write(base64, { encoding: 'base64' });
-      Alert.alert('Saved', file.name);
+      const { file, folder } = await saveDownload(name, base64, mime);
+      if (!quiet)
+        setToast({
+          id: Date.now(),
+          url: '',
+          kind: 'info',
+          icon: 'checkmark-circle-outline',
+          title: 'Saved',
+          detail: `${file.name} · ${folder}`,
+          retry: false,
+        });
+      return true;
     } catch (e: any) {
-      if (!/cancel/i.test(String(e?.message))) Alert.alert("Couldn't save", String(e?.message ?? e));
+      if (/cancel/i.test(String(e?.message))) return false;
+      const message = String(e?.message ?? e);
+      setToast({
+        id: Date.now(),
+        url: '',
+        icon: 'alert-circle-outline',
+        title: "Couldn't save",
+        detail: message,
+        full: message,
+        retry: false,
+      });
+      return false;
     }
   }, []);
   /** Long-press → Download: save what's already loaded, otherwise fetch it first. */
@@ -499,7 +583,8 @@ function Browser({ home }: { home: string }) {
         const [, mime, base64] = /^data:([^;]+);base64,(.*)$/.exec(loaded.uri) ?? [];
         if (base64) return saveBytes(fileName(href), base64, mime);
       }
-      if (loaded?.state === 'audio') return saveBytes(fileName(href), loaded.base64, loaded.mime);
+      if (loaded?.state === 'audio' || loaded?.state === 'video')
+        return saveBytes(fileName(href), loaded.base64, loaded.mime);
       try {
         const res = await fetchAny(href, clientCertFor);
         if (res.status >= 20 && res.status < 30 && res.bodyBase64)
@@ -518,15 +603,15 @@ function Browser({ home }: { home: string }) {
     [media, clientCertFor, saveBytes],
   );
   const saveFile = useCallback((line: FileLine) => saveBytes(fileName(line.url), line.base64, line.mime), [saveBytes]);
-  const saveViewed = useCallback(() => {
-    if (!viewer) return;
+  const saveViewed = useCallback(async () => {
+    if (!viewer) return false;
     const [, mime, base64] = /^data:([^;]+);base64,(.*)$/.exec(viewer) ?? [];
-    if (!base64) return;
+    if (!base64) return false;
     const url = Object.keys(media).find((k) => {
       const m = media[k];
       return m.state === 'image' && m.uri === viewer;
     });
-    saveBytes(url ? fileName(url) : `image.${mime.split('/')[1] ?? 'png'}`, base64, mime);
+    return saveBytes(url ? fileName(url) : `image.${mime.split('/')[1] ?? 'png'}`, base64, mime, true);
   }, [viewer, media, saveBytes]);
 
   /** Show an entry without touching the stacks: from memory, else the page cache, else the network. */
@@ -659,21 +744,40 @@ function Browser({ home }: { home: string }) {
     setRefreshing(false);
   }, []);
 
-  const reload = useCallback(() => {
+  const reload = useCallback(async () => {
+    const current = pageRef.current;
+    if (current?.stream) {
+      // A stream reconnects in place: same tab, same page, a fresh connection.
+      closeStream(current.stream);
+      const stream = openStream(current.url, await clientCertFor(current.url));
+      setPage((p) => (p && p.id === current.id ? { ...p, stream } : p));
+      return;
+    }
     setRefreshing(true);
     load(pageUrl, 'reload');
-  }, [load, pageUrl]);
+  }, [load, pageUrl, clientCertFor]);
 
   // Reopening the app picks up exactly where you left off: every tab with its
   // back/forward history and scroll position, the visible page straight from the
   // page cache (no network wait). First launch loads home.
   useEffect(() => {
-    AsyncStorage.getItem(SESSION_KEY)
-      .then((raw) => {
+    // Opened from a gemini://, gopher:// or finger:// link in another app: that link
+    // gets a new tab beside the restored session.
+    const opened = Linking.getInitialURL()
+      .then((u) => (u && isBrowsable(u) ? u : null))
+      .catch(() => null);
+    Promise.all([AsyncStorage.getItem(SESSION_KEY), opened])
+      .then(([raw, link]) => {
         const saved = raw ? (JSON.parse(raw) as { tabs: SavedTab[]; active: number }) : null;
-        if (!saved?.tabs?.length) return load(home);
+        if (!saved?.tabs?.length) return load(link ?? home);
         const restored: TabState[] = saved.tabs.map((tab) => ({ ...tab, page: null }));
-        const active = restored.find((tab) => tab.id === saved.active) ?? restored[0];
+        if (link) {
+          const id = Math.max(...restored.map((tab) => tab.id)) + 1;
+          restored.push({ id, url: link, title: '', scrollY: 0, back: [], forward: [], page: null });
+        }
+        const active = link
+          ? restored[restored.length - 1]
+          : (restored.find((tab) => tab.id === saved.active) ?? restored[0]);
         nextTabId.current = Math.max(...restored.map((tab) => tab.id)) + 1;
         setTabs(restored);
         setActiveTab(active.id);
@@ -711,7 +815,8 @@ function Browser({ home }: { home: string }) {
     return () => sub.remove();
   }, []);
 
-  const lines = useMemo(() => linesFor(page), [page]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const lines = useMemo(() => linesFor(page), [page, page?.stream && streamVersion]);
   useEffect(() => setSelectAt(null), [page?.id]); // a new page ends select mode
   const outgoingLines = useMemo(() => linesFor(outgoing), [outgoing]);
 
@@ -1063,6 +1168,54 @@ function Browser({ home }: { home: string }) {
     },
     [slide, commitNew, newTabUrl, preload, visits],
   );
+  // Links from other apps (gemini://, gopher://, finger://) while Joon is running.
+  const newTabRef = useRef(newTab);
+  newTabRef.current = newTab;
+  useEffect(() => {
+    const sub = Linking.addEventListener('url', ({ url }) => isBrowsable(url) && newTabRef.current(url));
+    return () => sub.remove();
+  }, []);
+
+  const incomingStream = useRef<string | null>(null);
+  /** "Open live in new tab": the stream gets its own tab; this one stays free for posting. */
+  const openLive = useCallback(
+    async (url: string) => {
+      stopLoading(); // the ordinary request would never finish
+      const stream = openStream(url, await clientCertFor(url));
+      const res: GeminiResponse = { url, status: 20, meta: 'text/plain', body: '' };
+      const live: Page = { id: ++reqId.current, url, stream, state: 'done', res };
+      if (!pageRef.current) return show(live, 'push'); // nothing here yet: stream in this tab
+      setNeighbourPages((m) => ({ ...m, [url]: live })); // the panel that slides in is the live page
+      incomingStream.current = stream; // not in any tab until the slide lands: keep it connected
+      slide(1, { id: -1, url, title: displayUrl(url).host }, () => {
+        incomingStream.current = null;
+        commitNew(url, live);
+      });
+    },
+    [stopLoading, clientCertFor, show, slide, commitNew],
+  );
+  openLiveRef.current = openLive;
+
+  // A stream stays connected while its page is showing in any tab. Left behind in
+  // back/forward it disconnects (its text stays readable); once no page refers to it,
+  // it's forgotten.
+  useEffect(() => {
+    const showing = new Set<string>(incomingStream.current ? [incomingStream.current] : []);
+    const kept = new Set<string>();
+    const others = tabs.filter((tab) => tab.id !== activeTab);
+    [page, ...others.map((tab) => tab.page)].forEach(
+      (p) => p?.stream && showing.add(p.stream),
+    );
+    [...back, ...forward, ...others.flatMap((tab) => [...tab.back, ...tab.forward])].forEach(
+      (e) => e.page?.stream && kept.add(e.page.stream),
+    );
+    for (const id of streamIds()) {
+      if (showing.has(id)) continue;
+      if (kept.has(id)) closeStream(id);
+      else dropStream(id);
+    }
+  }, [page, tabs, activeTab, back, forward]);
+
   const closeTab = useCallback(
     (id: number) => {
       if (id !== activeTab) return commitClose(id);
@@ -1246,6 +1399,7 @@ function Browser({ home }: { home: string }) {
                   find={find}
                   onReady={onMainReady}
                   onSelectText={enterSelect}
+                  follow={!!page?.stream}
                 />
               </Animated.View>
               {outgoing && (
@@ -1412,7 +1566,9 @@ const Neighbour = memo(function Neighbour({
 }) {
   const themeFor = useThemeFor();
   const nt = useMemo(() => themeFor(info.url), [themeFor, info.url]); // stable: no needless re-renders
-  const lines = useMemo(() => linesFor(page ?? null), [page]);
+  const streamVersion = useStreamVersion();
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const lines = useMemo(() => linesFor(page ?? null), [page, page?.stream && streamVersion]);
   const style = useAnimatedStyle(() => ({ transform: [{ translateX: x.get() + side * width }] }));
   if (!page) return <TabPeek info={info} side={side} x={x} width={width} />;
   return (

@@ -11,18 +11,24 @@ export type Toast = {
   detail?: string;
   full?: string; // the complete error, shown when the toast is expanded
   retry: boolean;
-  kind?: 'error' | 'info'; // info: a passing note (fades after INFO_MS); errors stay
+  kind?: 'error' | 'info' | 'offer'; // info: a passing note; offer: a choice to make (e.g. open a stream)
   action?: { label: string; onPress: () => void }; // e.g. "Don't show again" (also dismisses)
   icon?: keyof typeof Ionicons.glyphMap;
 };
 
 export const TOAST_H = 64;
 export const INFO_MS = 3000;
+export const ERROR_MS = 7000;
+export const OFFER_MS = 10000;
+
+/** How long a toast stays before fading by itself (not while it's expanded). */
+export const toastDuration = (toast: Toast) =>
+  toast.kind === 'info' ? INFO_MS : toast.kind === 'offer' ? OFFER_MS : ERROR_MS;
 
 /**
  * Toast content. Collapsed: one line (title + short detail) with Retry and ✕.
  * Tapping it expands in place to the full error (selectable), with Copy, Retry and
- * Dismiss. It never disappears by itself. Laid out at full width; the navigator
+ * Dismiss. It fades by itself after toastDuration(), never while expanded. Laid out at full width; the navigator
  * animates the frame around it.
  */
 export function ToastCard({
@@ -44,7 +50,7 @@ export function ToastCard({
   onDismiss: () => void;
   onHeight: (h: number) => void;
 }) {
-  const info = toast.kind === 'info';
+  const info = toast.kind === 'info' || toast.kind === 'offer'; // not a problem: no details to expand
   const full = toast.full && toast.full !== toast.detail ? toast.full : (toast.detail ?? '');
   return (
     <View style={{ width }} onLayout={(e) => onHeight(e.nativeEvent.layout.height)}>

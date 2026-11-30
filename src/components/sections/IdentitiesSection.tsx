@@ -377,7 +377,7 @@ function CreateForm({
       />
       {error && <Text style={[styles.error, { color: t.error }]}>{error}</Text>}
       <View style={styles.formActions}>
-        <Button t={t} variant="text" label="Import file" icon="document-outline" onPress={onImport} disabled={busy} />
+        <Button t={t} variant="text" label="Import PEM file" icon="document-outline" onPress={onImport} disabled={busy} />
         <Button t={t} label={busy ? 'Creating…' : 'Create'} icon="add" loading={busy} onPress={submit} />
       </View>
     </View>

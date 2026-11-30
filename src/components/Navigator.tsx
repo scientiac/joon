@@ -31,7 +31,7 @@ import type { Visit } from '../history';
 import type { Color, Theme } from '../theme';
 import { displayUrl } from '../url';
 import { RETAIN } from './m3';
-import { INFO_MS, TOAST_H, ToastCard, type Toast } from './Toast';
+import { TOAST_H, ToastCard, toastDuration, type Toast } from './Toast';
 import { HistorySection } from './sections/HistorySection';
 import { IdentitiesSection } from './sections/IdentitiesSection';
 import type { Bookmark } from '../bookmarks';
@@ -183,8 +183,7 @@ export const Navigator = memo(function Navigator(p: Props) {
     else openV.set(withSpring(0, PHASE));
   }, [open, openV, sectionV]);
 
-  // Toast: grows out of the circle and stays until dismissed (errors never vanish
-  // before you've read them). Tapping it expands to the full error.
+  // Toast: grows out of the circle. Tapping an error expands it to the full text.
   useEffect(() => {
     if (!p.toast) {
       toastV.set(withSpring(0, SPRING));
@@ -193,13 +192,16 @@ export const Navigator = memo(function Navigator(p: Props) {
     setShownToast(p.toast);
     setToastExpanded(false);
     toastV.set(withSpring(1, SPRING));
-    // Information (e.g. "Text selection") fades on its own; errors stay until dismissed.
-    if (p.toast.kind === 'info') {
-      const timer = setTimeout(p.onToastDismiss, INFO_MS);
-      return () => clearTimeout(timer);
-    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [p.toast?.id]);
+  // Every toast fades on its own (errors get longer to be read). An expanded toast is
+  // being read: it stays until it's folded again or dismissed, then gets a fresh wait.
+  useEffect(() => {
+    if (!p.toast || toastExpanded) return;
+    const timer = setTimeout(p.onToastDismiss, toastDuration(p.toast));
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [p.toast?.id, toastExpanded]);
 
   // Entering the address = editing it. The field is mounted fresh each time
   // (autoFocus), which also avoids Android not repainting a field that was hidden.

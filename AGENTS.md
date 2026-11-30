@@ -66,8 +66,12 @@ src/certs.ts                 Self-signed certificate building (node-forge); pure
 src/identityFiles.ts         Export/import identities as PEM files
 src/tofu.ts                  Trust-on-first-use server certificate pinning
 src/pageCache.ts             Memory LRU + disk cache of text pages; home is pinned
+src/streams.ts               Live streams (responses that never end, e.g. chat rooms):
+                             store outside React, useStreamVersion(), open/close/drop
 src/history.ts, bookmarks.ts Persisted lists
 src/ansi.ts                  ANSI SGR colours for preformatted text; pure, testable
+src/downloads.ts             Downloads folder: picked once, remembered (joon.download-dir.v1),
+                             changed in Settings → Downloads
 src/media.ts                 Media kind detection, cache files for audio, data URIs
 src/errors.ts                Human wording for network errors and Gemini 4x/5x
 src/fonts.ts                 JetBrains Mono (regular, bold) for preformatted text
@@ -104,7 +108,7 @@ collapsed            open (row)                          open + section
 - **Collapsed:** a 56 dp circle, bottom right (12 dp margin), compass icon (a spinner while loading). It tucks away when scrolling down and returns when scrolling up, or at the top or bottom of the page, **only while collapsed**.
 - **Open:** the same circle stretches left into a pill. The row is identities · address · settings. The compass turns into the gear in place. The address pill holds the host (medium weight) and path (muted). It also holds forward (only when possible), the tab count, and home (only when not already home).
 - **Sections** grow upward out of the pill. The row moves up and never disappears. The active control is highlighted (secondary container colour). One section at a time: history (tapping the address), settings, identities, tabs, find, input request, certificate warning.
-- **Toasts** for problems Joon can't fix grow out of the circle on their own layer (`Toast.tsx`), so they stay visible when the navigator is tucked away. One line plus optional Retry and ✕. Tapping expands upward to the full, selectable error with Copy, Retry and Dismiss. **Errors never disappear by themselves**; `kind: 'info'` toasts (passing notes, like entering text selection) fade after `INFO_MS`, and can carry one `action` (the select-mode hint offers "Don't show again", saved as `settings.selectHint`).
+- **Toasts** for problems Joon can't fix grow out of the circle on their own layer (`Toast.tsx`), so they stay visible when the navigator is tucked away. One line plus optional Retry and ✕. Tapping expands upward to the full, selectable error with Copy, Retry and Dismiss. Every toast fades by itself (`toastDuration`: info `INFO_MS`, errors `ERROR_MS`, offers `OFFER_MS`), but **never while expanded**: folding it starts a fresh wait. Messages are toasts, never `Alert.alert` (a system dialog outside the navigator); only a destructive confirmation, like deleting an identity, may use one. A toast can carry one `action` (the select-mode hint offers "Don't show again", saved as `settings.selectHint`).
 - **No scrims, no dimming.** The open navigator floats above the page by **shadow/elevation only**. Tapping outside closes it through an invisible catcher.
 - **Back:** closes the link menu, then the image viewer, then the navigator. It goes back a page **only when everything is closed**, never in the same press.
 
@@ -133,7 +137,7 @@ Joon's motion is Reanimated 4 on the UI thread. **Read §5 before adding any ani
 - **Theme and site-colour changes cross-fade with a screen snapshot** (`theme.tsx`): capture, cover, swap all colours underneath, fade out. Tab slides skip the crossfade (`instant`), because they carry their own transition.
 - **Use springs for anything a finger touched.** Use ease-out (`bezier(0.23, 1, 0.32, 1)`) for the rest. Don't use `ease-in`, `scale(0)`, bounce on non-gesture motion, animated `elevation`/blur, or `setState` per frame.
 - **Never read or write shared values during render** (state updater functions run during render too). Read them in callbacks, worklets or effects.
-- `Image` must use `fadeDuration={0}`. Android's default 300 ms fade-in made images blink at hand-offs.
+- Images use `expo-image` with `transition={0}` (React Native's `Image` needed `fadeDuration={0}`: Android's default 300 ms fade-in made images blink at hand-offs).
 - Expo Go runs JS in debug mode. Judge smoothness on the release APK.
 
 ---
@@ -148,7 +152,7 @@ Joon's motion is Reanimated 4 on the UI thread. **Read §5 before adding any ani
 - **PlatformColor values aren't JS colours.** Don't interpolate, alpha-blend or `transition` them. Animate a pre-coloured layer's opacity instead (see `Highlight`, `SwitchVisual`). Colour transitions are allowed only between two hex values (site colours), as the system bar fills do.
 - **System bars are seamless.** Solid strips in the page colour sit behind the status and navigation bars, drawn above the crossfade snapshot. Content never scrolls under the clock. Bar icon style follows the app theme, not the phone's.
 - **Type:** Material 3 scale. Headings 28/22/16 with level 3 in `accent`; body 16/24. Preformatted text uses **JetBrains Mono** (`fonts.ts`) with tight line height for ASCII art, horizontally scrollable, ANSI colours rendered. Respect the user's text-size setting (`t.scale`).
-- **Links:** label in `accent`, medium weight. Icon by kind: same capsule, other capsule (with its host), web, mail; a pointing finger for Finger; for Gopher, a hole (`tunnel-outline`) for menus (gopherholes) and the item's own kind otherwise. Dimmed once visited. Images and audio are **cards** with inline preview or player, not links. Long-press offers **Download** for images, audio, video and Gopher binaries (`isDownloadable`), saving loaded data directly or fetching first; cards show a `LinearProgress` while loading.
+- **Links:** label in `accent`, medium weight. Icon by kind: same capsule, other capsule (with its host), web, mail; a pointing finger for Finger; for Gopher, a hole (`tunnel-outline`) for menus (gopherholes) and the item's own kind otherwise. Dimmed once visited. Images, audio and video are **cards** with inline preview or player, not links. Images use `expo-image` (animates GIF and WebP); video uses `expo-video` with native controls and full screen. Responses are capped at 32 MB (`MAX_BYTES`, both transports). Downloads go to a folder picked once and remembered (`downloads.ts`; Android's picker is a system screen we can't style, so it shows only the first time); Settings → Downloads changes the folder. The full-screen viewer zooms: pinch around the fingers, drag while zoomed, double-tap to zoom in or out; only ✕ or back closes it (a tap must never close it). The viewer covers the toast layer, so saving from it confirms on its own button (`quiet` save) instead of a toast. Long-press offers **Download** for images, audio, video and Gopher binaries (`isDownloadable`), saving loaded data directly or fetching first; cards show a `LinearProgress` while loading.
 - **Copying text: select mode.** The page renders each line as its own text view (fast, virtualized), and Android can't select across text views. So long-pressing page text (or the navigator's **Select text**) cross-fades to `SelectView`: the whole page as one selectable native text, at the same scroll position, where selection runs across everything (links show only their label, as written). It looks like a mode: the page sits on the `chrome` surface (bars follow), an info toast says so on entry, and the navigator circle shows a checkmark (Done); back also exits. Tab swipes are off while selecting. Don't make page lines `selectable` again: it only ever selects one line.
 - **Shape:** circles and pills for navigator controls (radius = half height), 16–24 dp radii for cards and menus, 12 dp for small surfaces.
 - **The empty page** (`about:welcome`): the moon, "Joon", "Explore the smolweb." It always opens with the navigator row expanded and nothing focused.
@@ -160,6 +164,8 @@ Joon's motion is Reanimated 4 on the UI thread. **Read §5 before adding any ani
 
 - **Pages:** `load(url, mode)` → `fetchAny()` → the response becomes a `Page`, then `show()`. Modes: `push` (new history entry, clears forward), `reload` (keeps scroll), `back` (no stack changes).
 - **Requests never replace the page.** A capsule's input request (10/11) opens the Input section; a certificate request (60–62) opens Identities; a changed server certificate opens Trust. Failures on top of a page become toasts. Only a failed *first* page shows an error page.
+- **Streams.** Some responses never end (gemini://chat.mozz.us/stream). A Gemini load still running after `STREAM_OFFER_MS` (natively, only once bytes have arrived) gets an `offer` toast (kind `'offer'`: like info, with a longer wait): *Open live in new tab*. A stream page (`Page.stream`) renders whatever has arrived so far (plain text as wrapped lines, under a status notice) and follows the newest line while you're at the bottom (`GemView` `follow`). It stays connected while its page is showing in **any** tab, so you can post from another tab and switch back. Left in back/forward it disconnects (text kept). Once nothing refers to it, it's dropped. Pull to refresh reconnects in place. A timed-out request that was offered as a stream shows no error.
+- **Links from other apps.** `gemini://`, `gopher://` and `finger://` links open Joon (`android.intentFilters` in `app.json`). A cold start opens the link in a new tab beside the restored session; a running app opens it with `newTab`.
 - **Back/forward entries** keep the whole page in memory (instant, with scroll restore). Restored sessions keep URL plus scroll, and come back from the page cache.
 - **Tabs:** each keeps its page, back/forward and scroll. The session (all tabs, their history and scroll) is saved on change and when the app goes to the background, and restores from cache with no network wait.
 - **Cache:** text pages up to 512 KB, 50 in memory plus disk. The home capsule is pinned, shown instantly, then quietly revalidated in place.
@@ -170,11 +176,11 @@ Joon's motion is Reanimated 4 on the UI thread. **Read §5 before adding any ani
 ## 8. Protocols, transports and security
 
 - **Two transports, always both working:**
-  - **Release builds:** `modules/gemini-socket` (Kotlin), covering TLS, client certificates, the certificate fingerprint for TOFU, a TLS 1.2 fallback for broken TLS 1.3 servers, RSA keygen and raw TCP.
+  - **Release builds:** `modules/gemini-socket` (Kotlin), covering TLS, client certificates, the certificate fingerprint for TOFU, a TLS 1.2 fallback for broken TLS 1.3 servers, RSA keygen, raw TCP and streams (`stream`/`cancelStream`, `onStream` events). Expo runs every `AsyncFunction` on **one shared thread**, so all network work goes to the module's own thread pool (`background()`): never block in an `AsyncFunction` body, or one slow capsule stalls every request.
   - **Expo Go:** the Metro bridge (`scripts/gemini-bridge.js`), with the same features over HTTP to Metro. Metro must be restarted after editing the bridge.
 - **Responses:** text bodies are decoded natively (honouring `charset=`). Anything else arrives as base64 (`bodyBase64`).
 - **Progress:** the native module emits `onProgress` (`{ id, bytes }`, at most every 100 ms) for requests given a progress id (`fetchAny(url, identityFor, onProgress)`). Gemini has no Content-Length, so it's bytes received, never a percentage: show an indeterminate `LinearProgress` (m3.tsx) plus the byte count. The Expo Go bridge reports no progress (bar only).
-- **Gemini:** redirects (max 5), the 1024-byte URL limit for input, every status handled.
+- **Gemini:** redirects (max 5), the 1024-byte URL limit for input, every status handled. Requests go out through `requestUrl()`: no fragment, no userinfo (servers refuse those with 59; `page#section` links are common).
 - **Gopher:** RFC 4266 URLs. Type 7 without a query becomes an input request. Menus render as pages with info lines in monospace. Image and sound item types get media cards. **Finger:** `finger://host/user` or `finger://user@host`.
 - **TOFU** (`tofu.ts`): the first certificate seen is pinned per host:port. A change before expiry shows the Trust section; a change after expiry is accepted silently.
 - **Identities:** RSA-2048, generated natively. The certificate is built in JS. Scopes are URL prefixes (the capsule root, or a `~user` area), and the longest match wins.
