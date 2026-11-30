@@ -26,7 +26,7 @@ export function utf8Length(s: string): number {
 /** A client certificate to present (a Gemini "identity"). */
 export type ClientCert = { cert: string; key: string };
 
-const TIMEOUT_MS = 15000;
+export const TIMEOUT_MS = 15000;
 const MAX_REDIRECTS = 5;
 
 /** Which transport is in use: the native TLS module (real builds) or the dev proxy (Expo Go). */
@@ -40,7 +40,10 @@ function proxyBase(): string {
   return `http://${host}/__gemini`;
 }
 
-async function bridgePost(path: string, payload: object): Promise<{ res: Response; text: string; endpoint: string }> {
+export async function bridgePost(
+  path: string,
+  payload: object,
+): Promise<{ res: Response; text: string; endpoint: string }> {
   const endpoint = `${proxyBase()}${path}`;
   let res: Response;
   try {

@@ -3,6 +3,7 @@ import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import type { Theme } from '../../theme';
 import { displayUrl } from '../../url';
 import { SectionHeader } from './SectionHeader';
+import { RETAIN } from '../m3';
 
 export type TabInfo = { id: number; url: string; title: string };
 
@@ -34,18 +35,27 @@ export function TabsSection({
       <ScrollView style={styles.shrink} contentContainerStyle={styles.list} keyboardShouldPersistTaps="handled">
         {tabs.map((tab) => {
           const active = tab.id === activeId;
-          const { host, path } = displayUrl(tab.url);
+          // The empty page has no address: show it like any site, as "N" / "Empty page".
+          const empty = tab.url.startsWith('about:');
+          const { host, path } = empty ? { host: 'Empty page', path: '' } : displayUrl(tab.url);
+          const initial = empty ? 'N' : host.charAt(0).toUpperCase() || '·';
+          const title = tab.title || (empty ? 'New tab' : host);
           return (
             <View key={tab.id} style={[styles.clip, active && { backgroundColor: t.accentSoft }]}>
-              <Pressable onPress={() => onSelect(tab.id)} android_ripple={{ color: t.ripple }} style={styles.main}>
+              <Pressable
+                pressRetentionOffset={RETAIN}
+                onPress={() => onSelect(tab.id)}
+                android_ripple={{ color: t.ripple }}
+                style={styles.main}
+              >
                 <View style={[styles.tile, { backgroundColor: active ? t.accent : t.primaryContainer }]}>
                   <Text style={{ color: active ? t.onAccent : t.onPrimaryContainer, fontWeight: '600' }}>
-                    {host.charAt(0).toUpperCase() || '·'}
+                    {initial}
                   </Text>
                 </View>
                 <View style={styles.text}>
                   <Text numberOfLines={1} style={[styles.title, { color: active ? t.onAccentSoft : t.fg }]}>
-                    {tab.title || host}
+                    {title}
                   </Text>
                   <Text numberOfLines={1} style={[styles.url, { color: active ? t.onAccentSoft : t.muted }]}>
                     {host}
@@ -54,10 +64,11 @@ export function TabsSection({
                 </View>
               </Pressable>
               <Pressable
+                pressRetentionOffset={RETAIN}
                 onPress={() => onClose(tab.id)}
                 hitSlop={8}
                 android_ripple={{ color: t.ripple, borderless: true, radius: 18 }}
-                accessibilityLabel={`Close ${tab.title || host}`}
+                accessibilityLabel={`Close ${title}`}
                 style={styles.close}
               >
                 <Ionicons name="close" size={18} color={active ? t.onAccentSoft : t.muted} />

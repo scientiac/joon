@@ -21,6 +21,7 @@ import Animated, {
   useAnimatedStyle,
   useReducedMotion,
   useSharedValue,
+  withDelay,
   withSpring,
   type CSSTransitionProperties,
   type SharedValue,
@@ -29,6 +30,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { Visit } from '../history';
 import type { Color, Theme } from '../theme';
 import { displayUrl } from '../url';
+import { RETAIN } from './m3';
 import { HistorySection } from './sections/HistorySection';
 import { IdentitiesSection } from './sections/IdentitiesSection';
 import type { Bookmark } from '../bookmarks';
@@ -50,6 +52,11 @@ const RADIUS = 28;
 // One spring for the peel's every dimension, so it moves as a single object
 // and can be interrupted mid-flight.
 const SPRING = { duration: 380, dampingRatio: 0.86, reduceMotion: ReduceMotion.System };
+// Two-phase motion: horizontal (circle ↔ pill) and vertical (pill ↔ section) happen one
+// after the other, in mirror order. Opening: grow the pill, then the section.
+// Closing: fold the section into the pill, then the pill into the circle.
+const PHASE = { duration: 300, dampingRatio: 1, reduceMotion: ReduceMotion.System };
+export const PHASE_MS = 210; // when the second phase starts (slight overlap keeps it fluid)
 // Material You colours are native resources Reanimated can't blend, so state
 // changes fade a pre-coloured layer's opacity instead of animating colour.
 const FADE: CSSTransitionProperties = {
@@ -71,6 +78,7 @@ type Props = {
   onAnswer: (text: string) => void;
   onOpen: () => void;
   onClose: () => void;
+  onTouchClose: () => void; // closed by tapping outside (back right after this is swallowed)
   onSection: (s: Section) => void; // toggles
   onSubmit: (text: string) => void;
   onNavigate: (url: string) => void;
@@ -155,9 +163,22 @@ export const Navigator = memo(function Navigator(p: Props) {
     };
   }, []);
 
+  // Section height: grows only once the pill is (nearly) out; shrinks first on close.
   useEffect(() => {
-    openV.set(withSpring(open ? 1 : 0, SPRING));
-  }, [open, openV]);
+    sectionTarget.current = active ? Math.min(measured, maxSection) : 0;
+    if (active && openV.get() < 0.9) {
+      sectionV.set(withDelay(PHASE_MS, withSpring(sectionTarget.current, PHASE))); // pill first
+    } else {
+      sectionV.set(withSpring(sectionTarget.current, active ? SPRING : PHASE));
+    }
+  }, [active, measured, maxSection, sectionV, openV]);
+
+  // Pill ↔ circle: on close, waits for an open section to fold away first.
+  useEffect(() => {
+    if (open) openV.set(withSpring(1, PHASE));
+    else if (sectionV.get() > 1) openV.set(withDelay(PHASE_MS, withSpring(0, PHASE)));
+    else openV.set(withSpring(0, PHASE));
+  }, [open, openV, sectionV]);
 
   // Toast: grow out of the circle, linger, then tuck back in.
   const { onToastDismiss } = p;
@@ -173,10 +194,6 @@ export const Navigator = memo(function Navigator(p: Props) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [p.toast?.id]);
 
-  useEffect(() => {
-    sectionV.set(withSpring(active ? Math.min(measured, maxSection) : 0, SPRING));
-  }, [active, measured, maxSection, sectionV]);
-
   // Entering the address = editing it. The field is mounted fresh each time
   // (autoFocus), which also avoids Android not repainting a field that was hidden.
   const internal = p.url.startsWith('about:'); // the welcome / new-tab page
@@ -186,15 +203,43 @@ export const Navigator = memo(function Navigator(p: Props) {
 
   // Start the springs on the UI thread the instant a finger lands, instead of
   // waiting for React to re-render first; the effects above then agree.
-  const openNow = () => {
-    openV.set(withSpring(1, SPRING));
+  // The motion starts the instant a finger lands, but opening/closing only commits
+  // when the tap completes. A touch that gets cancelled (above all, Android's
+  // edge-swipe back gesture, which begins as a touch) springs back instead, so a
+  // back swipe can't close the navigator early and then also go back a page.
+  const openRef = useRef(open);
+  openRef.current = open;
+  const sectionTarget = useRef(0);
+  const committed = useRef(false);
+  const previewOpen = () => {
+    committed.current = false;
+    openV.set(withSpring(1, PHASE));
+  };
+  const previewClose = () => {
+    committed.current = false;
+    if (sectionV.get() > 1) {
+      sectionV.set(withSpring(0, PHASE));
+      openV.set(withDelay(PHASE_MS, withSpring(0, PHASE)));
+    } else {
+      openV.set(withSpring(0, PHASE));
+    }
+  };
+  const commitOpen = () => {
+    committed.current = true;
     p.onOpen();
   };
-  const closeNow = () => {
-    openV.set(withSpring(0, SPRING));
-    sectionV.set(withSpring(0, SPRING));
-    p.onClose();
+  const commitClose = () => {
+    committed.current = true;
+    p.onTouchClose();
   };
+  // onPress (if any) runs right after onPressOut; give it a moment, then undo the
+  // preview only if the tap never committed.
+  const settleIfCancelled = () =>
+    setTimeout(() => {
+      if (committed.current) return;
+      openV.set(withSpring(openRef.current ? 1 : 0, PHASE));
+      sectionV.set(withSpring(openRef.current ? sectionTarget.current : 0, PHASE));
+    }, 60);
 
   // Whole navigator: tucks away on scroll; rides the keyboard frame by frame.
   const liftStyle = useAnimatedStyle(() => ({
@@ -254,7 +299,14 @@ export const Navigator = memo(function Navigator(p: Props) {
       {/* Invisible tap-catcher: tapping the page closes the navigator. No dimming — the
           peel's shadow separates it from the page. */}
       <Animated.View pointerEvents={open ? 'auto' : 'none'} style={StyleSheet.absoluteFill}>
-        <Pressable style={StyleSheet.absoluteFill} onPressIn={closeNow} accessibilityLabel="Close navigator" />
+        <Pressable
+          pressRetentionOffset={RETAIN}
+          style={StyleSheet.absoluteFill}
+          onPressIn={previewClose}
+          onPress={commitClose}
+          onPressOut={settleIfCancelled}
+          accessibilityLabel="Close navigator"
+        />
       </Animated.View>
 
       <Animated.View style={[styles.anchor, { bottom: p.bottom }, anchorStyle]} pointerEvents="box-none">
@@ -305,6 +357,7 @@ export const Navigator = memo(function Navigator(p: Props) {
                 {!editing && (
                   <View style={styles.displayRow}>
                     <Pressable
+                      pressRetentionOffset={RETAIN}
                       style={styles.display}
                       disabled={!open}
                       onPress={() => {
@@ -438,8 +491,11 @@ export const Navigator = memo(function Navigator(p: Props) {
           {/* Collapsed, the whole circle is one big target. */}
           {!open && (
             <Pressable
+              pressRetentionOffset={RETAIN}
               style={StyleSheet.absoluteFill}
-              onPressIn={openNow}
+              onPressIn={previewOpen}
+              onPress={commitOpen}
+              onPressOut={settleIfCancelled}
               accessibilityRole="button"
               accessibilityLabel="Open navigator"
             />
@@ -457,6 +513,7 @@ export const Navigator = memo(function Navigator(p: Props) {
         >
           <Animated.View style={[styles.toastRow, { width: W }, toastContentStyle]}>
             <Pressable
+              pressRetentionOffset={RETAIN}
               onPress={p.onToastDismiss}
               android_ripple={{ color: t.ripple }}
               accessibilityRole="alert"
@@ -478,6 +535,7 @@ export const Navigator = memo(function Navigator(p: Props) {
             </Pressable>
             {shownToast?.retry && (
               <Pressable
+                pressRetentionOffset={RETAIN}
                 onPress={p.onToastRetry}
                 android_ripple={{ color: t.ripple, borderless: true }}
                 accessibilityRole="button"
@@ -511,6 +569,7 @@ function RoundButton({
   const [pressed, setPressed] = useState(false);
   return (
     <Pressable
+      pressRetentionOffset={RETAIN}
       onPress={onPress}
       onPressIn={() => setPressed(true)}
       onPressOut={() => setPressed(false)}
@@ -519,7 +578,6 @@ function RoundButton({
       accessibilityLabel={label}
       accessibilityState={{ selected: active }}
       hitSlop={4}
-      pressRetentionOffset={16}
       android_ripple={{ color: t.ripple, borderless: true, radius: BTN / 2 }}
     >
       <Animated.View style={[styles.button, { transform: [{ scale: pressed ? 0.92 : 1 }] }, FADE]}>
@@ -544,6 +602,7 @@ function TabCount({
 }) {
   return (
     <Pressable
+      pressRetentionOffset={RETAIN}
       onPress={onPress}
       disabled={disabled}
       hitSlop={4}
@@ -575,6 +634,7 @@ function PillButton({
 }) {
   return (
     <Pressable
+      pressRetentionOffset={RETAIN}
       onPress={onPress}
       disabled={disabled}
       hitSlop={4}

@@ -3,10 +3,12 @@
 //
 //   POST /__gemini          { url, cert?, key? }  ->  { header, body, bodyBase64 }
 //   POST /__gemini/keygen                         ->  { key }   (RSA-2048, PKCS#8 PEM)
+//   POST /__gemini/tcp      { host, port, payload } ->  { text, base64 }   (Gopher, Finger)
 //
 // Identity keys travel over your LAN in plain HTTP here. That's acceptable for
 // development only; the release build never sends them anywhere.
 const crypto = require('node:crypto');
+const net = require('node:net');
 const tls = require('node:tls');
 
 const MAX_BYTES = 8 * 1024 * 1024;
@@ -107,8 +109,33 @@ function send(res, status, obj) {
   res.end(JSON.stringify(obj));
 }
 
+function tcpRequest({ host, port, payload }, timeoutMs = 15000) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0;
+    const socket = net.connect({ host, port }, () => socket.write(payload));
+    socket.setTimeout(timeoutMs, () => socket.destroy(new Error('Timed out')));
+    socket.on('data', (c) => {
+      chunks.push(c);
+      size += c.length;
+      if (size > MAX_BYTES) socket.end();
+    });
+    socket.on('error', reject);
+    socket.on('close', () => {
+      const buf = Buffer.concat(chunks);
+      resolve({ text: buf.toString('utf8'), base64: buf.toString('base64') });
+    });
+  });
+}
+
 async function geminiBridge(req, res) {
   try {
+    if (req.url.startsWith('/__gemini/tcp')) {
+      const body = await readJson(req);
+      const out = await tcpRequest(body);
+      console.log(`[tcp] ${body.host}:${body.port} ${out.base64.length * 0.75 | 0} bytes`);
+      return send(res, 200, out);
+    }
     if (req.url.startsWith('/__gemini/keygen')) {
       const { privateKey } = crypto.generateKeyPairSync('rsa', {
         modulusLength: 2048,

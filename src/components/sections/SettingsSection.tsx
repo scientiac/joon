@@ -7,6 +7,7 @@ import { displayUrl } from '../../url';
 import { supportsDynamicColor, useChangeAppearance, type Theme } from '../../theme';
 import { Segmented, SwitchRow } from '../m3';
 import { SectionHeader } from './SectionHeader';
+import { RETAIN } from '../m3';
 
 /** How Joon looks and where it starts. */
 export function SettingsSection({ t, maxHeight }: { t: Theme; maxHeight: number }) {
@@ -131,6 +132,7 @@ function SearchEngines({ t }: { t: Theme }) {
             style={[styles.engine, i > 0 && { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: t.border }]}
           >
             <Pressable
+              pressRetentionOffset={RETAIN}
               onPress={() => update({ searchEngine: url })}
               android_ripple={{ color: t.ripple }}
               accessibilityRole="radio"
@@ -147,6 +149,7 @@ function SearchEngines({ t }: { t: Theme }) {
             </Pressable>
             {engines.length > 1 && (
               <Pressable
+                pressRetentionOffset={RETAIN}
                 onPress={() => remove(url)}
                 hitSlop={8}
                 android_ripple={{ color: t.ripple, borderless: true, radius: 18 }}
@@ -173,6 +176,7 @@ function SearchEngines({ t }: { t: Theme }) {
           style={[styles.flex, styles.addField, { color: t.fg }]}
         />
         <Pressable
+          pressRetentionOffset={RETAIN}
           onPress={add}
           disabled={!draft.trim()}
           hitSlop={8}
