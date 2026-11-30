@@ -3,7 +3,7 @@ import * as Clipboard from 'expo-clipboard';
 import { Directory } from 'expo-file-system';
 import { useFonts } from 'expo-font';
 import * as SplashScreen from 'expo-splash-screen';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
   AppState,
@@ -23,6 +23,7 @@ import Animated, {
   cubicBezier,
   Easing,
   FadeIn,
+  FadeOut,
   ReduceMotion,
   useAnimatedScrollHandler,
   useAnimatedStyle,
@@ -59,7 +60,8 @@ import { displayUrl, fileName, isInternal, WELCOME_URL, withoutQuery } from './s
 
 const EASE_OUT = Easing.bezier(0.23, 1, 0.32, 1);
 const EASE_PAGE = Easing.bezier(0.32, 0.72, 0, 1); // page-turn: quick start, long gentle settle
-const COLLAPSE_MS = 260; // let the navigator fold into the circle before the page moves
+const COLLAPSE_MS = 260;
+const BACK_EDGE = 32; // dp: Android's back-gesture zones at each screen edge // let the navigator fold into the circle before the page moves
 
 // Where a flick would come to rest, and resistance past an edge (worklets).
 function project(velocity: number) {
@@ -347,8 +349,9 @@ function Browser({ home }: { home: string }) {
               setSection('none');
             }
             if (res.meta === '' || res.meta.startsWith('text/gemini')) {
-              const heading = parseGemtext(res.body).find((l) => l.kind === 'heading');
-              addVisit(res.url, heading?.kind === 'heading' ? heading.text : displayUrl(res.url).host);
+              // The first heading names the page (a regex, rather than parsing the body twice).
+              const heading = /^#{1,3}[ \t]*(.+)$/m.exec(res.body)?.[1]?.trim();
+              addVisit(res.url, heading || displayUrl(res.url).host);
             } else if (!res.url.startsWith('gemini:') && (res.meta === GOPHER_MENU || res.meta === 'text/plain')) {
               addVisit(res.url, displayUrl(res.url).host); // gopher menus and finger replies
             }
@@ -590,6 +593,13 @@ function Browser({ home }: { home: string }) {
     },
     [navigate, collapseThen, show],
   );
+
+  /** Stop a slow load: abandon the request and keep the page you're on. */
+  const stopLoading = useCallback(() => {
+    reqId.current++;
+    setLoadingUrl(null);
+    setRefreshing(false);
+  }, []);
 
   const reload = useCallback(() => {
     setRefreshing(true);
@@ -878,9 +888,19 @@ function Browser({ home }: { home: string }) {
       }),
     );
   }, [pageX]);
+  // Page loads use Material's "fade through": the old page fades out quickly, then the
+  // new one fades in rising slightly (98% → 100%). They barely overlap, so two pages of
+  // text never ghost over each other. The new page stays hidden until it's fully drawn.
+  const [revealedId, setRevealedId] = useState<number | null>(null);
   const onMainReady = useCallback(() => {
     settleStrip();
-    requestAnimationFrame(() => requestAnimationFrame(() => setOutgoing(null)));
+    const id = pageRef.current?.id ?? null;
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() => {
+        setRevealedId(id);
+        setOutgoing(null);
+      }),
+    );
   }, [settleStrip]);
   const startSettling = useCallback(() => {
     sliding.current = true;
@@ -1013,18 +1033,27 @@ function Browser({ home }: { home: string }) {
     }
   };
   const switchBy = useCallback((dir: 1 | -1) => switchByRef.current(dir), []);
+  // Android's back gesture is a horizontal drag from either screen edge. Drags that
+  // start in those edge zones belong to the system, never to tab switching.
+  const fromEdge = useSharedValue(0);
   const pan = usePanGesture({
     enabled: !open && !viewer && !menu,
     activeOffsetX: [-24, 24], // horizontal intent…
     failOffsetY: [-14, 14], // …while vertical movement stays page scrolling
+    onBegin: (e) => {
+      'worklet';
+      fromEdge.set(e.absoluteX < BACK_EDGE || e.absoluteX > screenW - BACK_EDGE ? 1 : 0);
+    },
     onUpdate: (e) => {
       'worklet';
+      if (fromEdge.get()) return;
       let x = e.translationX;
       if ((x > 0 && !hasPrev.get()) || (x < 0 && !hasNext.get())) x = rubberband(x, screenW) * 0.5; // nothing there
       pageX.set(x);
     },
     onDeactivate: (e) => {
       'worklet';
+      if (fromEdge.get()) return; // the system back gesture had it
       const landing = pageX.get() + project(e.velocityX);
       const spring = { duration: 320, dampingRatio: 1, velocity: e.velocityX, overshootClamping: true };
       if (landing < -screenW * 0.35 && hasNext.get()) {
@@ -1114,17 +1143,18 @@ function Browser({ home }: { home: string }) {
     [insets.top, insets.bottom],
   );
 
-  // Only a real page change dims the page; reloads use the pull-to-refresh spinner.
-  const dimmed = !!loadingUrl && !!page && !refreshing;
-
   return (
     <View style={[styles.root, { backgroundColor: t.bg }]}>
       <GestureDetector gesture={pan}>
         <View style={styles.root}>
           <Animated.View style={[styles.root, stripStyle]}>
-            {/* Old page dims while the next loads; the new one fades in. */}
-            <Animated.View style={[styles.root, { opacity: dimmed ? 0.45 : 1, ...dimTransition(reduced) }]}>
-              <Animated.View key={page?.id ?? 0} style={styles.root}>
+            {/* The page stays exactly as it is while the next one loads (the spinner in the
+                navigator says it's loading); then the new page fades through. */}
+            <View style={styles.root}>
+              <Animated.View
+                key={page?.id ?? 0}
+                style={[styles.root, fadeThrough(!outgoing || page?.id === revealedId, reduced)]}
+              >
                 <GemView
                   ref={list}
                   lines={lines}
@@ -1148,7 +1178,12 @@ function Browser({ home }: { home: string }) {
                 />
               </Animated.View>
               {outgoing && (
-                <Animated.View key={outgoing.id} pointerEvents="none" style={StyleSheet.absoluteFill}>
+                <Animated.View
+                  key={outgoing.id}
+                  pointerEvents="none"
+                  style={StyleSheet.absoluteFill}
+                  exiting={reduced ? undefined : FadeOut.duration(120)} // fade through: out first…
+                >
                   <GemView
                     lines={outgoingLines}
                     t={t}
@@ -1168,7 +1203,7 @@ function Browser({ home }: { home: string }) {
                   />
                 </Animated.View>
               )}
-            </Animated.View>
+            </View>
           </Animated.View>
           {leftPeek && (
             <Neighbour
@@ -1228,6 +1263,7 @@ function Browser({ home }: { home: string }) {
         toast={toast ?? undefined}
         onToastRetry={retryToast}
         onToastDismiss={dismissToast}
+        onStop={stopLoading}
         bookmarks={bookmarks.items}
         bookmarked={bookmarked}
         onToggleBookmark={toggleBookmark}
@@ -1270,7 +1306,7 @@ const NO_MEDIA = {};
  * colours, at its own scroll position), so a swipe reveals exactly what you'll get.
  * Falls back to a placeholder only for tabs with nothing in memory or the cache.
  */
-function Neighbour({
+const Neighbour = memo(function Neighbour({
   info,
   page,
   scrollY,
@@ -1290,7 +1326,7 @@ function Neighbour({
   contentStyle: object;
 }) {
   const themeFor = useThemeFor();
-  const nt = themeFor(info.url);
+  const nt = useMemo(() => themeFor(info.url), [themeFor, info.url]); // stable: no needless re-renders
   const lines = useMemo(() => linesFor(page ?? null), [page]);
   const style = useAnimatedStyle(() => ({ transform: [{ translateX: x.get() + side * width }] }));
   if (!page) return <TabPeek info={info} side={side} x={x} width={width} />;
@@ -1315,7 +1351,7 @@ function Neighbour({
       />
     </Animated.View>
   );
-}
+});
 
 /**
  * The neighbouring tab, waiting just off-screen beside the page. It moves with the
@@ -1347,10 +1383,14 @@ function TabPeek({ info, side, x, width }: { info: TabInfo; side: 1 | -1; x: Sha
   );
 }
 
-function dimTransition(reduced: boolean) {
+/** …then the new page fades in, rising very slightly. Applied only to pages that replace one. */
+function fadeThrough(revealed: boolean, reduced: boolean) {
   return {
-    transitionProperty: 'opacity',
-    transitionDuration: reduced ? 0 : 200,
+    opacity: revealed ? 1 : 0,
+    transform: [{ scale: revealed ? 1 : 0.98 }],
+    transitionProperty: ['opacity', 'transform'],
+    transitionDuration: reduced ? 0 : 220,
+    transitionDelay: reduced ? 0 : 70, // lets the old page mostly fade before this one shows
     transitionTimingFunction: cubicBezier(0.23, 1, 0.32, 1),
   } as const;
 }

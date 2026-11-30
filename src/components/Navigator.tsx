@@ -94,6 +94,7 @@ type Props = {
   toast?: Toast;
   onToastRetry: () => void;
   onToastDismiss: () => void;
+  onStop: () => void; // abandon a slow load
   bookmarks: Bookmark[];
   bookmarked: boolean;
   onToggleBookmark: () => void;
@@ -379,6 +380,9 @@ export const Navigator = memo(function Navigator(p: Props) {
                       </Text>
                       {p.loading && <ActivityIndicator size="small" color={t.accent} />}
                     </Pressable>
+                    {p.loading && (
+                      <PillButton t={t} icon="close" label="Stop loading" disabled={!open} onPress={p.onStop} />
+                    )}
                     {/* Only when they'd do something: forward after going back, home when away from it. */}
                     {p.canForward && (
                       <PillButton t={t} icon="arrow-forward" label="Forward" disabled={!open} onPress={p.onForward} />
