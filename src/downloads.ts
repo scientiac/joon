@@ -1,0 +1,72 @@
+// Downloads go to a folder you choose once. Android's folder picker is a system
+// screen Joon can't restyle, so it only appears the first time (or from Settings →
+// Downloads); the folder's access is kept across launches.
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { Directory, type File } from 'expo-file-system';
+
+const KEY = 'joon.download-dir.v1';
+
+async function folder(choose: boolean): Promise<{ dir: Directory; remembered: boolean }> {
+  if (!choose) {
+    const uri = await AsyncStorage.getItem(KEY);
+    if (uri) {
+      try {
+        const dir = new Directory(uri);
+        if (dir.exists) return { dir, remembered: true };
+      } catch {
+        // gone or no longer allowed: ask again
+      }
+    }
+  }
+  const dir = await Directory.pickDirectoryAsync();
+  await AsyncStorage.setItem(KEY, dir.uri);
+  return { dir, remembered: false };
+}
+
+const write = async (dir: Directory, name: string, base64: string, mime: string) => {
+  const file = dir.createFile(name, mime.split(';')[0] || 'application/octet-stream');
+  await file.write(base64, { encoding: 'base64' });
+  return file;
+};
+
+/**
+ * Save bytes to the downloads folder (asking for one with `choose`, or the first time).
+ * Throws on failure; a dismissed picker throws an error mentioning "cancel".
+ */
+export async function saveDownload(
+  name: string,
+  base64: string,
+  mime: string,
+  choose = false,
+): Promise<{ file: File; folder: string }> {
+  const { dir, remembered } = await folder(choose);
+  try {
+    return { file: await write(dir, name, base64, mime), folder: dir.name };
+  } catch (e) {
+    if (!remembered) throw e;
+    // The remembered folder stopped working (moved, access revoked): pick another.
+    const fresh = await folder(true);
+    return { file: await write(fresh.dir, name, base64, mime), folder: fresh.dir.name };
+  }
+}
+
+/** The remembered folder's name, or null when none is chosen yet. */
+export async function downloadFolderName(): Promise<string | null> {
+  const uri = await AsyncStorage.getItem(KEY);
+  if (!uri) return null;
+  try {
+    const dir = new Directory(uri);
+    return dir.exists ? dir.name : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Pick a new downloads folder (Settings). Returns its name, or null if dismissed. */
+export async function chooseDownloadFolder(): Promise<string | null> {
+  try {
+    return (await folder(true)).dir.name;
+  } catch {
+    return null;
+  }
+}

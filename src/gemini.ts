@@ -2,7 +2,7 @@ import Constants from 'expo-constants';
 import GeminiSocket, { type RawResponse } from '../modules/gemini-socket';
 import { log } from './log';
 import { verifyCert } from './tofu';
-import { hostPort, resolve } from './url';
+import { format, hostPort, parse, resolve } from './url';
 
 export type GeminiResponse = {
   url: string;
@@ -33,7 +33,7 @@ const MAX_REDIRECTS = 5;
 export const transport = GeminiSocket ? 'native' : 'proxy';
 log.info(`transport=${transport} metro=${Constants.expoConfig?.hostUri ?? '(none)'}`);
 
-function proxyBase(): string {
+export function proxyBase(): string {
   // hostUri is the Metro server as the phone sees it, e.g. "192.168.1.5:8081"
   // (or a tunnel host). Metro serves the dev bridge at /__gemini.
   const host = Constants.expoConfig?.hostUri ?? 'localhost:8081';
@@ -122,6 +122,16 @@ export function addressTarget(input: string, engine: string): { url: string; sea
   return { url: normalizeUrl(input), search: false };
 }
 
+/**
+ * The URL as it goes on the wire. Servers must refuse fragments and userinfo (status 59),
+ * but links to a section (page#heading) are common: the fragment is the client's business.
+ */
+export function requestUrl(url: string): string {
+  const p = parse(url);
+  const authority = p.authority === null ? null : p.authority.slice(p.authority.lastIndexOf('@') + 1);
+  return format({ ...p, authority, fragment: null });
+}
+
 /** Resolve a (possibly relative) link against the current page URL. */
 export function resolveUrl(href: string, base: string): string {
   return resolve(href, base);
@@ -145,7 +155,7 @@ export async function fetchGemini(
   identityFor: (url: string) => Promise<ClientCert | null> = async () => null,
   onProgress?: (bytes: number) => void, // bytes received (native transport only)
 ): Promise<GeminiResponse> {
-  let current = url;
+  let current = requestUrl(url);
   for (let i = 0; i <= MAX_REDIRECTS; i++) {
     if (!current.startsWith('gemini://')) throw new Error(`Unsupported scheme: ${current}`);
     const identity = await identityFor(current);
@@ -167,7 +177,7 @@ export async function fetchGemini(
     const status = Number(m[1]);
     const meta = m[2];
     if (status >= 30 && status < 40) {
-      current = resolveUrl(meta, current);
+      current = requestUrl(resolveUrl(meta, current));
       continue;
     }
     return { url: current, status, meta, body, bodyBase64 };
