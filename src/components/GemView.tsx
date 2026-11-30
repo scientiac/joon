@@ -1,6 +1,7 @@
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { forwardRef, memo, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import {
+  Image,
   Pressable,
   RefreshControl,
   StyleSheet,
@@ -301,14 +302,15 @@ function LinkLine({
   );
 }
 
-/** The built-in new-tab page: a quiet monogram and one line of guidance. */
+// The app icon's moon on a transparent layer (it fills the middle half of the image).
+const MOON = require('../../assets/android-icon-foreground.png');
+
+/** The built-in new-tab page: the moon, the name, and one line of guidance. */
 function Welcome({ t }: { t: Theme }) {
   const { height } = useWindowDimensions();
   return (
     <View style={[styles.welcome, { minHeight: height * 0.7 }]}>
-      <View style={[styles.welcomeTile, { backgroundColor: t.primaryContainer }]}>
-        <Text style={[styles.welcomeMark, { color: t.onPrimaryContainer }]}>J</Text>
-      </View>
+      <Image source={MOON} style={styles.welcomeMoon} accessible={false} />
       <Text style={[styles.welcomeTitle, { color: t.fg }]}>Joon</Text>
       <Text style={[styles.welcomeText, { color: t.muted }]}>Tap the circle below to visit a capsule or search.</Text>
     </View>
@@ -390,15 +392,7 @@ const REVEAL = {
 const styles = StyleSheet.create({
   fill: { flex: 1 },
   welcome: { alignItems: 'center', justifyContent: 'center', gap: 12, paddingHorizontal: 32 },
-  welcomeTile: {
-    width: 72,
-    height: 72,
-    borderRadius: 24,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: 8,
-  },
-  welcomeMark: { fontSize: 34, fontWeight: '500' },
+  welcomeMoon: { width: 192, height: 192, marginVertical: -44 }, // moon is ~96 px; trim the transparent margin
   welcomeTitle: { fontSize: 28, fontWeight: '400' },
   welcomeText: { fontSize: 15, lineHeight: 22, textAlign: 'center' },
   content: { paddingHorizontal: 20 },
