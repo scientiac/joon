@@ -61,10 +61,22 @@ export async function bridgePost(
 const RESTART_HINT =
   'Quit Metro with Ctrl+C and start it again; the bridge only reloads when Metro starts (pressing "r" is not enough).';
 
-async function rawRequest(url: string, identity: ClientCert | null): Promise<RawResponse> {
+let progressSeq = 0;
+
+async function rawRequest(
+  url: string,
+  identity: ClientCert | null,
+  onProgress?: (bytes: number) => void,
+): Promise<RawResponse> {
   if (GeminiSocket) {
     const { host, port } = hostPort(url);
-    return GeminiSocket.request(host, port, url, TIMEOUT_MS, identity?.cert ?? null, identity?.key ?? null);
+    const id = onProgress ? `p${++progressSeq}` : null;
+    const sub = id ? GeminiSocket.addListener('onProgress', (e) => e.id === id && onProgress!(e.bytes)) : null;
+    try {
+      return await GeminiSocket.request(host, port, url, TIMEOUT_MS, identity?.cert ?? null, identity?.key ?? null, id);
+    } finally {
+      sub?.remove();
+    }
   }
   const { res, text, endpoint } = await bridgePost('', { url, ...identity });
   log.info(`bridge ${res.status} ${res.headers.get('content-type')} ${text.length}B from ${endpoint}`);
@@ -131,13 +143,14 @@ export async function generateKey(): Promise<string> {
 export async function fetchGemini(
   url: string,
   identityFor: (url: string) => Promise<ClientCert | null> = async () => null,
+  onProgress?: (bytes: number) => void, // bytes received (native transport only)
 ): Promise<GeminiResponse> {
   let current = url;
   for (let i = 0; i <= MAX_REDIRECTS; i++) {
     if (!current.startsWith('gemini://')) throw new Error(`Unsupported scheme: ${current}`);
     const identity = await identityFor(current);
     log.info(`GET ${current}${identity ? ' (with identity)' : ''}`);
-    const { header, body, bodyBase64, certFingerprint, certExpires } = await rawRequest(current, identity);
+    const { header, body, bodyBase64, certFingerprint, certExpires } = await rawRequest(current, identity, onProgress);
     // Trust on first use: throws CertChanged if the capsule's certificate changed unexpectedly.
     if (certFingerprint) {
       const { host, port } = hostPort(current);

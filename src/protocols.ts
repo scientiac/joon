@@ -134,9 +134,10 @@ export function parseGopherMenu(body: string): Line[] {
 export async function fetchAny(
   url: string,
   identityFor?: (url: string) => Promise<ClientCert | null>,
+  onProgress?: (bytes: number) => void,
 ): Promise<GeminiResponse> {
   const scheme = url.split(':')[0].toLowerCase();
   if (scheme === 'gopher') return fetchGopher(url);
   if (scheme === 'finger') return fetchFinger(url);
-  return fetchGemini(url, identityFor);
+  return fetchGemini(url, identityFor, onProgress);
 }

@@ -19,12 +19,14 @@ export function LinkMenu({
   onCopy,
   onShare,
   onClose,
+  onDownload,
 }: {
   t: Theme;
   target: LinkTarget;
   bookmarked: boolean;
   onNewTab?: () => void; // only for gemini:// links
   onBookmark?: () => void;
+  onDownload?: () => void; // images, audio, video and other files
   onCopy: () => void;
   onShare: () => void;
   onClose: () => void;
@@ -40,6 +42,7 @@ export function LinkMenu({
           },
         ]
       : []),
+    ...(onDownload ? [{ icon: 'download-outline' as const, label: 'Download', onPress: onDownload }] : []),
     { icon: 'copy-outline', label: 'Copy link', onPress: onCopy },
     { icon: 'share-outline', label: 'Share', onPress: onShare },
   ];

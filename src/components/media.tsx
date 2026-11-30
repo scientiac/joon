@@ -5,11 +5,12 @@ import { ActivityIndicator, Image, Pressable, StyleSheet, Text, View } from 'rea
 import Animated, { FadeIn, FadeOut } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { cacheFile, type MediaKind } from '../media';
+import { LinearProgress } from './m3';
 import { useBarOverride, type Theme } from '../theme';
 import { displayUrl, fileName } from '../url';
 
 export type MediaState =
-  | { state: 'loading' }
+  | { state: 'loading'; bytes?: number } // bytes received so far (native transport)
   | { state: 'image'; uri: string }
   | { state: 'audio'; base64: string; mime: string }
   | { state: 'error'; message: string };
@@ -64,11 +65,11 @@ export function MediaCard({
             {label}
           </Text>
           <Text numberOfLines={1} style={[styles.subtitle, { color: t.muted }]}>
-            {subtitle}
+            {media?.state === 'loading' ? `Loading${media.bytes ? ` · ${formatSize(media.bytes)}` : '…'}` : subtitle}
           </Text>
         </View>
         {media?.state === 'loading' ? (
-          <ActivityIndicator color={t.accent} />
+          <View style={styles.round} /> // the progress bar below says it's loading
         ) : kind === 'audio' && !open ? (
           <View style={[styles.round, { backgroundColor: t.accent }]}>
             <Ionicons name="play" size={18} color={t.onAccent} style={styles.playNudge} />
@@ -77,10 +78,15 @@ export function MediaCard({
           <Ionicons name={open ? 'chevron-up' : 'chevron-down'} size={20} color={t.muted} />
         )}
       </Pressable>
+      {media?.state === 'loading' && <LinearProgress t={t} style={styles.progress} />}
 
       {media?.state === 'image' && (
         <Animated.View entering={FadeIn.duration(200)}>
-          <Pressable onPress={() => onView(media.uri)} accessibilityLabel="Open image full screen">
+          <Pressable
+            onPress={() => onView(media.uri)}
+            onLongPress={(e) => onMenu({ x: e.nativeEvent.pageX, y: e.nativeEvent.pageY })}
+            accessibilityLabel="Open image full screen"
+          >
             <FittedImage uri={media.uri} style={styles.preview} />
           </Pressable>
         </Animated.View>
@@ -253,7 +259,14 @@ function ViewerButton({
   );
 }
 
+function formatSize(n: number): string {
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${Math.round(n / 1024)} KB`;
+  return `${(n / 1024 / 1024).toFixed(1)} MB`;
+}
+
 const styles = StyleSheet.create({
+  progress: { marginHorizontal: 12, marginTop: -4, marginBottom: 8 },
   card: { borderRadius: 16, overflow: 'hidden', marginVertical: 6 },
   header: { flexDirection: 'row', alignItems: 'center', gap: 14, padding: 12 },
   tile: { width: 40, height: 40, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
