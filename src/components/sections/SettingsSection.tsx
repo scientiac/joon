@@ -14,8 +14,7 @@ export function SettingsSection({ t, maxHeight }: { t: Theme; maxHeight: number 
   const changeAppearance = useChangeAppearance();
   const [home, setHome] = useState(settings.home);
   const commitHome = () => {
-    const url = normalizeUrl(home);
-    if (url) update({ home: url });
+    update({ home: normalizeUrl(home) }); // empty = no home: new tabs show the welcome page
   };
 
   return (
@@ -86,6 +85,8 @@ export function SettingsSection({ t, maxHeight }: { t: Theme; maxHeight: number 
             autoCorrect={false}
             keyboardType="url"
             returnKeyType="done"
+            placeholder="Not set"
+            placeholderTextColor={t.muted}
           />
         </Group>
       </ScrollView>

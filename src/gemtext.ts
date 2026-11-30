@@ -7,6 +7,7 @@ export type Line =
   | { kind: 'pre'; text: string; alt: string }
   // Not gemtext: produced by the app for non-text responses.
   | { kind: 'notice'; text: string } // e.g. "Saved copy · 2 h ago"
+  | { kind: 'welcome' } // the built-in new-tab page
   | { kind: 'image'; uri: string }
   | { kind: 'audio'; url: string; mime: string; base64: string }
   | { kind: 'file'; url: string; mime: string; base64: string };
