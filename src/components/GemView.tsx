@@ -1,4 +1,5 @@
 import Ionicons from '@expo/vector-icons/Ionicons';
+import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { forwardRef, memo, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import {
   Image,
@@ -37,6 +38,7 @@ type Props = {
   onView: (uri: string) => void; // full-screen image
   onLink: (href: string) => void;
   onLinkMenu: (href: string, label: string, at: { x: number; y: number }) => void; // at: where the finger is
+  onSelectText?: () => void; // long-press on text: switch to whole-page text selection
   onSaveFile: (line: FileLine) => void;
   onScroll?: any; // animated scroll handler
   contentStyle?: ViewStyle;
@@ -53,13 +55,23 @@ export type Find = { query: string; line: number; occ: number };
 
 type Ctx = Pick<
   Props,
-  't' | 'pageHost' | 'visited' | 'media' | 'onMedia' | 'onView' | 'onLink' | 'onLinkMenu' | 'onSaveFile' | 'find'
+  | 't'
+  | 'pageHost'
+  | 'visited'
+  | 'media'
+  | 'onMedia'
+  | 'onView'
+  | 'onLink'
+  | 'onLinkMenu'
+  | 'onSaveFile'
+  | 'find'
+  | 'onSelectText'
 >;
 
 /** Renders a page. Nothing else on screen but the capsule. */
 export const GemView = memo(
   forwardRef<FlatList<Line> | null, Props>(function GemView(props, ref) {
-    const { lines, t, pageHost, visited, media, onMedia, onView, onLink, onLinkMenu, onSaveFile } = props;
+    const { lines, t, pageHost, visited, media, onMedia, onView, onLink, onLinkMenu, onSaveFile, onSelectText } = props;
     const { onScroll, contentStyle, refreshing, onRefresh, restoreY, find, canRefresh, onReady } = props;
     const list = useRef<FlatList<Line>>(null);
     const restored = useRef(!restoreY);
@@ -78,8 +90,8 @@ export const GemView = memo(
     }, [ready]);
 
     const ctx = useMemo<Ctx>(
-      () => ({ t, pageHost, visited, media, onMedia, onView, onLink, onLinkMenu, onSaveFile, find }),
-      [t, pageHost, visited, media, onMedia, onView, onLink, onLinkMenu, onSaveFile, find],
+      () => ({ t, pageHost, visited, media, onMedia, onView, onLink, onLinkMenu, onSaveFile, find, onSelectText }),
+      [t, pageHost, visited, media, onMedia, onView, onLink, onLinkMenu, onSaveFile, find, onSelectText],
     );
     const renderItem = useCallback(
       ({ item, index }: { item: Line; index: number }) => <GemLine line={item} index={index} ctx={ctx} />,
@@ -150,6 +162,7 @@ const GemLine = memo(function GemLine({ line, index, ctx }: { line: Line; index:
       const h = HEADINGS[line.level];
       return (
         <Text
+          onLongPress={ctx.onSelectText}
           accessibilityRole="header"
           style={{
             color: line.level === 3 ? t.accent : t.fg,
@@ -170,13 +183,17 @@ const GemLine = memo(function GemLine({ line, index, ctx }: { line: Line; index:
       return (
         <View style={styles.listRow}>
           <Text style={[body, { color: t.accent }]}>•</Text>
-          <Text style={[body, styles.flex]}>{hi(line.text)}</Text>
+          <Text onLongPress={ctx.onSelectText} style={[body, styles.flex]}>
+            {hi(line.text)}
+          </Text>
         </View>
       );
     case 'quote':
       return (
         <View style={[styles.quote, { borderColor: t.accent }]}>
-          <Text style={[body, { color: t.muted }]}>{hi(line.text)}</Text>
+          <Text onLongPress={ctx.onSelectText} style={[body, { color: t.muted }]}>
+            {hi(line.text)}
+          </Text>
         </View>
       );
     case 'pre':
@@ -189,7 +206,10 @@ const GemLine = memo(function GemLine({ line, index, ctx }: { line: Line; index:
             style={[styles.preBox, { backgroundColor: t.surface }]}
             accessibilityLabel={line.alt || undefined}
           >
-            <Text style={[styles.pre, { color: t.fg, fontSize: 13 * s, lineHeight: Math.round(13 * s * 1.3) }]}>
+            <Text
+              onLongPress={ctx.onSelectText}
+              style={[styles.pre, { color: t.fg, fontSize: 13 * s, lineHeight: Math.round(13 * s * 1.3) }]}
+            >
               {hasAnsi(line.text) ? <Ansi text={line.text} t={t} /> : hi(line.text)}
             </Text>
           </ScrollView>
@@ -235,7 +255,11 @@ const GemLine = memo(function GemLine({ line, index, ctx }: { line: Line; index:
         </View>
       );
     default:
-      return <Text style={body}>{hasAnsi(line.text) ? <Ansi text={line.text} t={t} /> : hi(line.text)}</Text>;
+      return (
+        <Text onLongPress={ctx.onSelectText} style={body}>
+          {hasAnsi(line.text) ? <Ansi text={line.text} t={t} /> : hi(line.text)}
+        </Text>
+      );
   }
 });
 
@@ -277,18 +301,22 @@ function LinkLine({
   const host = smol ? displayUrl(href).host : '';
   const otherCapsule = smol && host !== ctx.pageHost;
   const visited = ctx.visited.has(href);
-  const icon: keyof typeof Ionicons.glyphMap =
+  const icon: LinkIcon =
     scheme === 'gopher'
       ? gopherIcon(href)
       : scheme === 'finger'
-        ? 'person-circle-outline' // finger asks about a person
-        : scheme === 'gemini'
-          ? otherCapsule
-            ? 'planet-outline'
-            : 'arrow-forward'
-          : scheme === 'mailto'
-            ? 'mail-outline'
-            : 'globe-outline';
+        ? { set: 'mci', name: 'hand-pointing-right' } // finger: an actual pointing finger
+        : {
+            set: 'ion',
+            name:
+              scheme === 'gemini'
+                ? otherCapsule
+                  ? 'planet-outline'
+                  : 'arrow-forward'
+                : scheme === 'mailto'
+                  ? 'mail-outline'
+                  : 'globe-outline',
+          };
 
   return (
     <View>
@@ -302,7 +330,11 @@ function LinkLine({
           style={styles.link}
         >
           <View style={[styles.linkIcon, visited && styles.visited]}>
-            <Ionicons name={icon} size={16 * t.scale} color={t.accent} />
+            {icon.set === 'mci' ? (
+              <MaterialCommunityIcons name={icon.name} size={17 * t.scale} color={t.accent} />
+            ) : (
+              <Ionicons name={icon.name} size={16 * t.scale} color={t.accent} />
+            )}
           </View>
           <Text style={[body, styles.flex, visited && styles.visited]}>
             <Text style={[styles.linkText, { color: t.accent }]}>
@@ -336,25 +368,32 @@ function Welcome({ t }: { t: Theme }) {
   );
 }
 
-/** Gopher links say what they lead to in their item type (the first path character). */
-function gopherIcon(href: string): keyof typeof Ionicons.glyphMap {
+type LinkIcon =
+  | { set: 'ion'; name: keyof typeof Ionicons.glyphMap }
+  | { set: 'mci'; name: keyof typeof MaterialCommunityIcons.glyphMap };
+
+/**
+ * Gopher links say what they lead to in their item type (the first path character).
+ * A menu is a gopherhole, so it gets a hole; other items keep what they are.
+ */
+function gopherIcon(href: string): LinkIcon {
   const type = href.replace(/^gopher:\/\/[^/]*\/?/, '').charAt(0) || '1';
   switch (type) {
     case '1':
-      return 'folder-outline'; // menu
+      return { set: 'mci', name: 'tunnel-outline' }; // a gopherhole (menu)
     case '0':
-      return 'document-text-outline'; // text
+      return { set: 'ion', name: 'document-text-outline' }; // text
     case '7':
-      return 'search-outline'; // search
+      return { set: 'ion', name: 'search-outline' }; // search
     case 'h':
-      return 'globe-outline'; // web page
+      return { set: 'ion', name: 'globe-outline' }; // web page
     case '4':
     case '5':
     case '6':
     case '9':
-      return 'download-outline'; // binary file
+      return { set: 'ion', name: 'download-outline' }; // binary file
     default:
-      return 'document-outline';
+      return { set: 'mci', name: 'tunnel-outline' };
   }
 }
 

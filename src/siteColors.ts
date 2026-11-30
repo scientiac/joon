@@ -10,7 +10,29 @@ import { argbFromRgb, Hct, hexFromArgb, TonalPalette } from '@material/material-
 import { parse } from './url';
 
 /** Lagrange's theme seed for a URL. */
+/**
+ * Per-site palette seeds the user saved (Lagrange's "palette seed"), keyed by site
+ * root. Set by the theme provider; read here so every colour path honours them.
+ */
+let seedOverrides: Record<string, string> = {};
+export function setSeedOverrides(map: Record<string, string>) {
+  seedOverrides = map;
+}
+
+/** Lagrange's urlRoot: up to the "~user/" (or "/users/name/") area, else the host. */
+export function siteRoot(url: string): string {
+  const p = parse(url);
+  const user = /^\/~[^/?]+\/?/.exec(p.path) ?? /^\/users\/[^/?]+\/?/i.exec(p.path);
+  return `${p.scheme}://${p.authority ?? ''}${user ? user[0].replace(/\/?$/, '/') : '/'}`;
+}
+
+/** The seed a site's colours come from: the user's saved seed, else Lagrange's default. */
 export function themeSeed(url: string): string {
+  return seedOverrides[siteRoot(url)] || defaultSeed(url);
+}
+
+/** Lagrange's urlThemeSeed: the "~user" part if there is one, else the host. */
+export function defaultSeed(url: string): string {
   const p = parse(url);
   const user = /^\/~([^/?]+)/.exec(p.path) ?? /^\/users\/([^/?]+)/i.exec(p.path);
   if (user) return user[1];
@@ -78,7 +100,12 @@ export type SiteHues = { primary: number; alt: number; key: string };
 
 /** Primary and companion hue for a URL, exactly as Lagrange picks them. */
 export function siteHues(url: string): SiteHues {
-  const seed = themeHash(themeSeed(url));
+  return huesForSeed(themeSeed(url));
+}
+
+/** Primary and companion hue for a seed string (for previews while typing a seed). */
+export function huesForSeed(seedText: string): SiteHues {
+  const seed = themeHash(seedText);
   const shift = seed & 0xc00000 ? (seed & 0x200000 ? 10 : -10) : 0; // "hue shift for more variability"
   let prim = (seed & 0xff) % HUES.length;
   if (prim === 11 && seed & 0x4000000) prim = ((prim + seed) & 0xf) % 12; // "de-pink some sites"
