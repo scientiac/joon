@@ -87,6 +87,7 @@ export function withoutQuery(url: string): string {
 
 /** Split a URL for display: host up front, path de-emphasised, scheme dropped. */
 export function displayUrl(url: string): { host: string; path: string } {
+  if (url.startsWith('about:')) return { host: '', path: '' }; // built-in pages have no address to show
   const p = parse(url);
   const host = p.authority ?? url;
   let path = p.path === '/' ? '' : p.path;
@@ -112,3 +113,7 @@ export function fileName(url: string): string {
     return seg ?? 'download';
   }
 }
+
+/** The built-in welcome / new-tab page (shown until a home capsule is set). */
+export const WELCOME_URL = 'about:welcome';
+export const isInternal = (url: string) => url.startsWith('about:');

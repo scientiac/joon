@@ -126,7 +126,7 @@ const SCALE = { small: 0.875, default: 1, large: 1.15 } as const;
 
 function buildTheme(dark: boolean, settings: Settings, siteUrl: string | null): Theme {
   const scale = SCALE[settings.textSize];
-  if (settings.siteColors && siteUrl) {
+  if (settings.siteColors && siteUrl && !siteUrl.startsWith('about:')) {
     const ripple = dark ? 'rgba(255,255,255,0.12)' : 'rgba(0,0,0,0.10)';
     return { ...siteRoles(siteHues(siteUrl), dark), ripple, dark, dynamic: false, site: true, scale };
   }
@@ -145,7 +145,9 @@ type Ctx = {
    */
   enterSite: (url: string, apply: () => void, instant?: boolean) => void;
   /** The colours a page at `url` will get (site colours, or the current theme). */
-  previewColors: (url: string) => Pick<Theme, 'bg' | 'fg' | 'muted' | 'accent' | 'onAccent' | 'primaryContainer' | 'onPrimaryContainer'>;
+  previewColors: (
+    url: string,
+  ) => Pick<Theme, 'bg' | 'fg' | 'muted' | 'accent' | 'onAccent' | 'primaryContainer' | 'onPrimaryContainer'>;
   /** Temporarily paint the system bars another colour (e.g. black behind the image viewer). */
   setBarOverride: (color: string | null) => void;
 };
@@ -298,7 +300,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
 
   const coverStyle = useAnimatedStyle(() => ({ opacity: cover.get() }));
   const previewColors = useCallback(
-    (url: string) => (settings.siteColors ? siteRoles(siteHues(url), theme.dark) : theme),
+    (url: string) => (settings.siteColors && !url.startsWith('about:') ? siteRoles(siteHues(url), theme.dark) : theme),
     [settings.siteColors, theme],
   );
 

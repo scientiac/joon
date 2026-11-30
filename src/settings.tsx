@@ -15,7 +15,7 @@ export type Settings = {
 };
 
 export const DEFAULTS: Settings = {
-  home: 'gemini://tilde.team/',
+  home: '', // none until the user sets one: new tabs show the welcome page
   theme: 'system',
   textSize: 'default',
   dynamicColor: true,

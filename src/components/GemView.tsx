@@ -6,6 +6,7 @@ import {
   StyleSheet,
   Text,
   View,
+  useWindowDimensions,
   type FlatList,
   type TextStyle,
   type ViewStyle,
@@ -179,6 +180,8 @@ const GemLine = memo(function GemLine({ line, index, ctx }: { line: Line; index:
           </ScrollView>
         </View>
       );
+    case 'welcome':
+      return <Welcome t={t} />;
     case 'notice':
       return (
         <View style={[styles.notice, { backgroundColor: t.surface }]}>
@@ -298,6 +301,20 @@ function LinkLine({
   );
 }
 
+/** The built-in new-tab page: a quiet monogram and one line of guidance. */
+function Welcome({ t }: { t: Theme }) {
+  const { height } = useWindowDimensions();
+  return (
+    <View style={[styles.welcome, { minHeight: height * 0.7 }]}>
+      <View style={[styles.welcomeTile, { backgroundColor: t.primaryContainer }]}>
+        <Text style={[styles.welcomeMark, { color: t.onPrimaryContainer }]}>J</Text>
+      </View>
+      <Text style={[styles.welcomeTitle, { color: t.fg }]}>Joon</Text>
+      <Text style={[styles.welcomeText, { color: t.muted }]}>Tap the circle below to visit a capsule or search.</Text>
+    </View>
+  );
+}
+
 /** Text with find-in-page matches marked; the active match stands out. */
 function Highlight({ text, find, index, t }: { text: string; find?: Find; index: number; t: Theme }) {
   if (!find?.query) return <>{text}</>;
@@ -372,6 +389,18 @@ const REVEAL = {
 
 const styles = StyleSheet.create({
   fill: { flex: 1 },
+  welcome: { alignItems: 'center', justifyContent: 'center', gap: 12, paddingHorizontal: 32 },
+  welcomeTile: {
+    width: 72,
+    height: 72,
+    borderRadius: 24,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 8,
+  },
+  welcomeMark: { fontSize: 34, fontWeight: '500' },
+  welcomeTitle: { fontSize: 28, fontWeight: '400' },
+  welcomeText: { fontSize: 15, lineHeight: 22, textAlign: 'center' },
   content: { paddingHorizontal: 20 },
   linkClip: { borderRadius: 12, overflow: 'hidden', marginHorizontal: -8 },
   link: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 6, paddingHorizontal: 8 },
