@@ -6,27 +6,22 @@
 
 <p align="center">A Gemini browser for Android.</p>
 
-Joon is a minimal, Material You client for the [Gemini protocol](https://geminiprotocol.net/), with Gopher and Finger too. The page fills the screen. Everything else lives in one floating navigator that unfolds when you need it.
-
+Joon is a small, quiet browser for [Gemini](https://geminiprotocol.net/), the text-first corner of the internet often called the smolweb. Gopher and Finger work too. The page fills the screen, and everything else waits in one floating button.
 
 |        |        |      |
 | :----: | :----: | :----: |
 | ![1](images/homepage.png) | ![2](images/page.png) | ![5](images/setting.png) |
 | ![3](images/urlbar.png) | ![4](images/search.png) | ![6](images/id.png) |
 
-- Gemini first, plus Gopher menus, search and media, and Finger
-- Tabs you can swipe between, history, bookmarks, and find in page
-- Identities (client certificates): create, import, export, and choose per capsule
-- Trust-on-first-use server certificates, with a warning if one changes
-- Inline images (animated GIFs too), audio and video, zoomable full-screen images, downloads, ANSI-coloured preformatted text
-- Lagrange-style per-site colours, Material You, smooth light and dark switching
-- Sessions restore exactly where you left off, offline copies of visited pages
-- Live streams (like chat rooms) in their own tab, connected while you post from another
-- Opens gemini://, gopher:// and finger:// links from other apps
+## Download
 
-Built with Expo and React Native, without EAS: develop in Expo Go, and GitHub Actions builds the signed APK.
+Get the latest APK from [Releases](https://github.com/scientiac/joon/releases).
 
-Joon was built with AI: designed and directed by its author, and written with Claude (Anthropic) in Claude Code. Design and architecture rules for contributors and coding agents are in [AGENTS.md](AGENTS.md).
+## About
+
+Joon is built with Expo and React Native, without EAS. GitHub Actions builds every release.
+
+It was built with AI: designed and directed by its author, and written with Claude (Anthropic) in Claude Code. The design and architecture rules for contributors and coding agents are in [AGENTS.md](AGENTS.md).
 
 ## Develop (Expo Go)
 
@@ -40,6 +35,10 @@ Expo Go can't open raw TLS sockets, so in development the app sends gemini:// re
 ## Credits
 
 The moon icon is adapted from [Twemoji](https://github.com/jdecked/twemoji) by Twitter, Inc and other contributors, licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Preformatted text uses JetBrains Mono (SIL OFL 1.1). Full notices are in [NOTICE.md](NOTICE.md).
+
+## Privacy
+
+Joon collects no data. See [PRIVACY.md](PRIVACY.md).
 
 ## License
 

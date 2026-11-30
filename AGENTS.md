@@ -48,6 +48,10 @@ plugins/withReleaseSigning.js  Release signing from CI secrets (prebuild stays u
 metro.config.js              Mounts the Expo Go dev bridge on Metro at /__gemini
 scripts/gemini-bridge.js     Dev bridge (Node): Gemini TLS, client certs, keygen, raw TCP
 scripts/setup-signing.sh     Creates the keystore and uploads signing secrets with gh
+scripts/play-upload.sh       Google Play upload (Play Developer API with curl/openssl/jq)
+fastlane/metadata/android/   Store listing: text (synced on each Play upload), icon, feature
+                             graphic, screenshots (1200×2400: Play allows at most 2:1)
+PRIVACY.md                   Privacy policy (the Play listing links to it)
 modules/gemini-socket/       Local Expo module (Kotlin): TLS + client certs + TOFU info,
                              RSA keygen, raw TCP. Used by real builds; absent in Expo Go
 
@@ -200,4 +204,6 @@ Joon's motion is Reanimated 4 on the UI thread. **Read §5 before adding any ani
 - **To release:** bump `version` in `app.json` (and `package.json`), commit, push to master.
 - **Signing:** three repository secrets (`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_PASSWORD`), created by `scripts/setup-signing.sh`. The keystore lives outside the repo, and must never be committed or regenerated once a release is installed (updates would stop working).
 - **versionCode** is the workflow run number (`app.config.js`). The key alias isn't secret; it's set in the workflow.
+- **Google Play.** A commit message containing `[play]` makes that push build an app bundle (all ABIs) and upload it with `scripts/play-upload.sh`, version bump or not (versionCode is the run number, so it's always new). Also "Run workflow" → *Upload to Google Play*. Needs the `PLAY_SERVICE_ACCOUNT_JSON` secret; repository variables `PLAY_TRACK` (default `internal`) and `PLAY_STATUS` (default `completed`; `draft` while the app is still a draft in Play Console) pick where it goes. Release notes are the commit message minus `[play]` and trailers (500 characters max). The release keystore is Play's **upload key** (Play App Signing holds the app key).
+- **Permissions stay minimal** (Play reviews them): internet, audio settings, vibrate. `android.blockedPermissions` and the `expo-audio` plugin options strip what libraries add by default (microphone, foreground media service, draw over apps, legacy storage). Check the merged manifest after adding a library.
 - Keep actions on Node 24 versions, and prefer the preinstalled `gh` CLI over JavaScript actions.

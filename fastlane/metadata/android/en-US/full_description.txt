@@ -1,0 +1,5 @@
+Joon is a small, quiet browser for Gemini, the text-first corner of the internet often called the smolweb. Gopher and Finger work too.
+
+The page fills the screen. Everything else, from the address and tabs to bookmarks and settings, waits in one floating button.
+
+Joon has no accounts, ads or tracking. It is open source under the MIT licence.
