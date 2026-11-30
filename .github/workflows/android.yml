@@ -1,8 +1,9 @@
 # Builds a signed release APK on GitHub's runners — no EAS account or services involved.
-# Every push to master/main uploads the APK as a workflow artifact.
-# Releases: when a push to master/main carries a version in app.json that has no
-# v<version> tag yet, the build tags it and publishes a GitHub Release with the APK.
-# Pushing a v* tag by hand does the same for that tag.
+#
+# Only a new version builds: a push to master/main whose app.json version has no
+# v<version> tag yet. That build tags it and publishes a GitHub Release with the APK.
+# Every other push does nothing (a quick check, no build). Pushing a v* tag by hand,
+# or "Run workflow" in the Actions tab, builds on purpose.
 #
 # Signing uses four repository secrets (Settings → Secrets and variables → Actions):
 #   ANDROID_KEYSTORE_BASE64   base64 of the release .jks
@@ -17,7 +18,6 @@ on:
   push:
     branches: [main, master]
     tags: ['v*']
-  pull_request:
   workflow_dispatch:
 
 concurrency:
@@ -25,7 +25,27 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Is there a new version to build? (app.json's version without a v<version> tag)
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      build: ${{ steps.check.outputs.build }}
+    steps:
+      - uses: actions/checkout@v5
+      - id: check
+        run: |
+          VERSION=$(node -p "require('./app.json').expo.version")
+          if [[ "$GITHUB_REF" == refs/tags/v* || "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            echo "build=true" >> "$GITHUB_OUTPUT"; echo "Building on request."
+          elif git ls-remote --exit-code --tags origin "refs/tags/v$VERSION" >/dev/null; then
+            echo "build=false" >> "$GITHUB_OUTPUT"; echo "v$VERSION is already released: nothing to build."
+          else
+            echo "build=true" >> "$GITHUB_OUTPUT"; echo "New version v$VERSION: building and releasing."
+          fi
+
   build:
+    needs: version
+    if: needs.version.outputs.build == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: write # needed to create releases on tag pushes
@@ -103,7 +123,7 @@ jobs:
       # New version in app.json (or a pushed v* tag) → tag + GitHub Release with the APK.
       # Uses the preinstalled gh CLI rather than a JavaScript action.
       - name: Publish release
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' # manual runs only produce the artifact
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
