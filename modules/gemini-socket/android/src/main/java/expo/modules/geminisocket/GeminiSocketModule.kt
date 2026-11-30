@@ -144,6 +144,31 @@ class GeminiSocketModule : Module() {
       }
     }
 
+    // Plain TCP for Gopher and Finger: send `payload`, read until the server closes.
+    // Returns the bytes as UTF-8 text and as base64 (for images and files).
+    AsyncFunction("tcp") { host: String, port: Int, payload: String, timeoutMs: Int ->
+      try {
+        java.net.Socket().use { s ->
+          s.connect(InetSocketAddress(host, port), timeoutMs)
+          s.soTimeout = timeoutMs
+          s.getOutputStream().apply { write(payload.toByteArray(Charsets.UTF_8)); flush() }
+          val input = s.getInputStream()
+          val buf = ByteArrayOutputStream()
+          val chunk = ByteArray(16 * 1024)
+          while (true) {
+            val n = input.read(chunk)
+            if (n < 0) break
+            buf.write(chunk, 0, n)
+            if (buf.size() > MAX_BYTES) break
+          }
+          val bytes = buf.toByteArray()
+          mapOf("text" to String(bytes, Charsets.UTF_8), "base64" to Base64.encodeToString(bytes, Base64.NO_WRAP))
+        }
+      } catch (e: Exception) {
+        throw CodedException("ERR_TCP", e.message ?: e.toString(), e)
+      }
+    }
+
     // RSA-2048 key pair as a PKCS#8 PEM. The certificate around it is built in JS.
     AsyncFunction("generateKey") {
       val pair = KeyPairGenerator.getInstance("RSA").apply { initialize(2048, SecureRandom()) }.generateKeyPair()

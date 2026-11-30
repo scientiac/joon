@@ -1,6 +1,7 @@
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import type { Theme } from '../../theme';
+import { RETAIN } from '../m3';
 
 /** Find in page: type to highlight, step through matches. */
 export function FindSection({
@@ -63,6 +64,7 @@ function IconButton({
 }) {
   return (
     <Pressable
+      pressRetentionOffset={RETAIN}
       onPress={onPress}
       disabled={disabled}
       android_ripple={{ color: t.ripple, borderless: true, radius: 20 }}

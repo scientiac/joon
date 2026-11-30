@@ -34,7 +34,7 @@ export function MediaCard({
   label: string;
   media?: MediaState;
   onToggle: () => void;
-  onMenu: () => void;
+  onMenu: (at: { x: number; y: number }) => void;
   onView: (uri: string) => void;
 }) {
   const open = media && media.state !== 'error';
@@ -45,7 +45,7 @@ export function MediaCard({
     <View style={[styles.card, { backgroundColor: t.surface }]}>
       <Pressable
         onPress={onToggle}
-        onLongPress={onMenu}
+        onLongPress={(e) => onMenu({ x: e.nativeEvent.pageX, y: e.nativeEvent.pageY })}
         android_ripple={{ color: t.ripple }}
         accessibilityRole="button"
         accessibilityLabel={`${kind === 'image' ? 'Image' : 'Audio'}: ${label}`}
@@ -102,6 +102,7 @@ export function FittedImage({ uri, style }: { uri: string; style?: object }) {
     <Image
       source={{ uri }}
       resizeMode="contain"
+      fadeDuration={0} // Android fades every image in by default; inline media should just be there
       onLoad={(e) => {
         const { width, height } = e.nativeEvent.source;
         if (width && height) setRatio(width / height);

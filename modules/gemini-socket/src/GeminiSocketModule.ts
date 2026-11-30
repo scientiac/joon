@@ -18,6 +18,8 @@ declare class GeminiSocketModule extends NativeModule<{}> {
     certPem: string | null,
     keyPem: string | null,
   ): Promise<RawResponse>;
+  /** Plain TCP (Gopher, Finger): send `payload`, read to EOF. */
+  tcp(host: string, port: number, payload: string, timeoutMs: number): Promise<{ text: string; base64: string }>;
   /** RSA-2048 private key, PKCS#8 PEM. */
   generateKey(): Promise<string>;
 }

@@ -144,6 +144,8 @@ type Ctx = {
    * palette. `instant` skips the crossfade (tab slides carry their own transition).
    */
   enterSite: (url: string, apply: () => void, instant?: boolean) => void;
+  /** The full theme a page at `url` gets (its site colours, or the current theme). */
+  themeFor: (url: string) => Theme;
   /** The colours a page at `url` will get (site colours, or the current theme). */
   previewColors: (
     url: string,
@@ -304,9 +306,17 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     [settings.siteColors, theme],
   );
 
+  const themeFor = useCallback(
+    (url: string): Theme =>
+      settings.siteColors && !url.startsWith('about:')
+        ? { ...theme, ...siteRoles(siteHues(url), theme.dark), dynamic: false, site: true }
+        : theme,
+    [settings.siteColors, theme],
+  );
+
   const value = useMemo(
-    () => ({ theme, changeAppearance, enterSite, setBarOverride, previewColors }),
-    [theme, changeAppearance, enterSite, previewColors],
+    () => ({ theme, changeAppearance, enterSite, setBarOverride, previewColors, themeFor }),
+    [theme, changeAppearance, enterSite, previewColors, themeFor],
   );
 
   // System bars: solid strips in the page colour, drawn above the crossfade snapshot
@@ -375,6 +385,12 @@ export function useTheme(): Theme {
   const ctx = useContext(ThemeContext);
   if (!ctx) throw new Error('useTheme outside ThemeProvider');
   return ctx.theme;
+}
+
+export function useThemeFor() {
+  const ctx = useContext(ThemeContext);
+  if (!ctx) throw new Error('useThemeFor outside ThemeProvider');
+  return ctx.themeFor;
 }
 
 export function usePreviewColors() {
