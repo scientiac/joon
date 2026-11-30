@@ -38,5 +38,6 @@
     "start": "expo start",
     "typecheck": "tsc --noEmit"
   },
-  "private": true
+  "private": true,
+  "license": "MIT"
 }
