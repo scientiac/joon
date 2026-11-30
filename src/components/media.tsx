@@ -215,7 +215,7 @@ export function AudioPlayerView({
 /** Full-screen image: tap anywhere or ✕ to close, save to keep it. */
 export function ImageViewer({ uri, onClose, onSave }: { uri: string; onClose: () => void; onSave: () => void }) {
   const insets = useSafeAreaInsets();
-  useBarOverride('#000000'); // black bars behind the full-screen image
+  useBarOverride('#000000', true); // black bars behind the full-screen image
   return (
     <Animated.View entering={FadeIn.duration(180)} exiting={FadeOut.duration(150)} style={styles.viewer}>
       <Pressable style={StyleSheet.absoluteFill} onPress={onClose} accessibilityLabel="Close image">

@@ -8,7 +8,8 @@ import { captureScreen } from 'react-native-view-shot';
 import { scheduleOnRN } from 'react-native-worklets';
 import { log } from './log';
 import { useSettings, type Settings } from './settings';
-import { siteHues, siteRoles } from './siteColors';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { setSeedOverrides, siteHues, siteRoles } from './siteColors';
 
 /** A concrete colour or an Android system (Material You) colour. */
 export type Color = string | ReturnType<typeof PlatformColor>;
@@ -144,6 +145,10 @@ type Ctx = {
    * palette. `instant` skips the crossfade (tab slides carry their own transition).
    */
   enterSite: (url: string, apply: () => void, instant?: boolean) => void;
+  /** Saved per-site palette seeds, by site root (Lagrange's "palette seed"). */
+  siteSeeds: Record<string, string>;
+  /** Save (or clear, with null) the palette seed for a site root; recolours with a crossfade. */
+  setSiteSeed: (root: string, seed: string | null) => void;
   /** The full theme a page at `url` gets (its site colours, or the current theme). */
   themeFor: (url: string) => Theme;
   /** The colours a page at `url` will get (site colours, or the current theme). */
@@ -151,7 +156,7 @@ type Ctx = {
     url: string,
   ) => Pick<Theme, 'bg' | 'fg' | 'muted' | 'accent' | 'onAccent' | 'primaryContainer' | 'onPrimaryContainer'>;
   /** Temporarily paint the system bars another colour (e.g. black behind the image viewer). */
-  setBarOverride: (color: string | null) => void;
+  setBarOverride: (bars: BarOverride | null) => void;
 };
 
 const ThemeContext = createContext<Ctx | null>(null);
@@ -166,7 +171,17 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   const { settings, update } = useSettings();
   const [system, setSystem] = useState(Appearance.getColorScheme());
   const [siteUrl, setSiteUrl] = useState<string | null>(null);
-  const [barOverride, setBarOverride] = useState<string | null>(null);
+  const [barOverride, setBarOverride] = useState<BarOverride | null>(null);
+  const [siteSeeds, setSiteSeeds] = useState<Record<string, string>>({});
+  useEffect(() => {
+    AsyncStorage.getItem(SEEDS_KEY)
+      .then((raw) => {
+        const map = raw ? JSON.parse(raw) : {};
+        setSeedOverrides(map);
+        setSiteSeeds(map);
+      })
+      .catch(() => {});
+  }, []);
   const insets = useSafeAreaInsets();
   const siteRef = useRef<string | null>(null);
   const siteColorsRef = useRef(settings.siteColors);
@@ -251,7 +266,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
 
   const dark = settings.theme === 'system' ? system === 'dark' : settings.theme === 'dark';
   // Pages that hash to the same hues share one theme object (no re-render between them).
-  const siteKey = siteUrl ? siteHues(siteUrl).key : null;
+  const siteKey = siteUrl ? siteHues(siteUrl).key : null; // reflects saved seeds too (siteSeeds state)
   const theme = useMemo(
     () => buildTheme(dark, settings, siteUrl),
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -303,7 +318,8 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   const coverStyle = useAnimatedStyle(() => ({ opacity: cover.get() }));
   const previewColors = useCallback(
     (url: string) => (settings.siteColors && !url.startsWith('about:') ? siteRoles(siteHues(url), theme.dark) : theme),
-    [settings.siteColors, theme],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [settings.siteColors, theme, siteSeeds], // seeds change the result: new identity
   );
 
   const themeFor = useCallback(
@@ -311,18 +327,36 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
       settings.siteColors && !url.startsWith('about:')
         ? { ...theme, ...siteRoles(siteHues(url), theme.dark), dynamic: false, site: true }
         : theme,
-    [settings.siteColors, theme],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [settings.siteColors, theme, siteSeeds],
+  );
+
+  const setSiteSeed = useCallback(
+    (root: string, seed: string | null) => {
+      const next = { ...siteSeeds };
+      if (seed) next[root] = seed;
+      else delete next[root];
+      AsyncStorage.setItem(SEEDS_KEY, JSON.stringify(next)).catch(() => {});
+      const apply = () => {
+        setSeedOverrides(next);
+        setSiteSeeds(next);
+      };
+      if (settings.siteColors)
+        crossfade(apply); // the page recolours: blend it
+      else apply();
+    },
+    [siteSeeds, settings.siteColors, crossfade],
   );
 
   const value = useMemo(
-    () => ({ theme, changeAppearance, enterSite, setBarOverride, previewColors, themeFor }),
-    [theme, changeAppearance, enterSite, previewColors, themeFor],
+    () => ({ theme, changeAppearance, enterSite, setBarOverride, previewColors, themeFor, siteSeeds, setSiteSeed }),
+    [theme, changeAppearance, enterSite, previewColors, themeFor, siteSeeds, setSiteSeed],
   );
 
   // System bars: solid strips in the page colour, drawn above the crossfade snapshot
   // so they're never blank. Site colours are plain hex, so the strips can fade along
   // with the crossfade; Material You colours are native resources and just switch.
-  const barColor = barOverride ?? theme.bg;
+  const barColor = barOverride?.color ?? theme.bg;
   const prevBar = useRef(barColor);
   const fadeable = typeof barColor === 'string' && typeof prevBar.current === 'string';
   useEffect(() => {
@@ -340,8 +374,8 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   return (
     <ThemeContext.Provider value={value}>
       {/* System bars follow the app's theme, not the phone's. */}
-      <StatusBar style={theme.dark || barOverride ? 'light' : 'dark'} />
-      <NavigationBar style={theme.dark || barOverride ? 'light' : 'dark'} />
+      <StatusBar style={(barOverride?.dark ?? theme.dark) ? 'light' : 'dark'} />
+      <NavigationBar style={(barOverride?.dark ?? theme.dark) ? 'light' : 'dark'} />
       {children}
       {snapshot && (
         <Animated.Image
@@ -371,14 +405,17 @@ const styles = StyleSheet.create({
 });
 
 /** Paint the system bars `color` while the calling component is mounted. */
-export function useBarOverride(color: string) {
+/** Paint the system bars another colour; `dark` says whether that colour is dark (light icons). */
+export type BarOverride = { color: Color; dark: boolean };
+
+export function useBarOverride(color: Color, dark: boolean) {
   const ctx = useContext(ThemeContext);
   if (!ctx) throw new Error('useBarOverride outside ThemeProvider');
   const { setBarOverride } = ctx;
   useEffect(() => {
-    setBarOverride(color);
+    setBarOverride({ color, dark });
     return () => setBarOverride(null);
-  }, [color, setBarOverride]);
+  }, [color, dark, setBarOverride]);
 }
 
 export function useTheme(): Theme {
@@ -391,6 +428,14 @@ export function useThemeFor() {
   const ctx = useContext(ThemeContext);
   if (!ctx) throw new Error('useThemeFor outside ThemeProvider');
   return ctx.themeFor;
+}
+
+const SEEDS_KEY = 'joon.site-seeds.v1';
+
+export function useSiteSeeds() {
+  const ctx = useContext(ThemeContext);
+  if (!ctx) throw new Error('useSiteSeeds outside ThemeProvider');
+  return { siteSeeds: ctx.siteSeeds, setSiteSeed: ctx.setSiteSeed };
 }
 
 export function usePreviewColors() {

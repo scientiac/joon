@@ -36,6 +36,7 @@ import Animated, {
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { GemView, type FileLine, type Find } from './src/components/GemView';
 import { LinkMenu, type LinkTarget } from './src/components/LinkMenu';
+import { SelectView } from './src/components/SelectView';
 import { ImageViewer, type MediaState } from './src/components/media';
 import { COLLAPSED, Navigator, PHASE_MS, type Section, type Toast } from './src/components/Navigator';
 import { describeError, describeStatus } from './src/errors';
@@ -61,7 +62,8 @@ import { displayUrl, fileName, isInternal, WELCOME_URL, withoutQuery } from './s
 const EASE_OUT = Easing.bezier(0.23, 1, 0.32, 1);
 const EASE_PAGE = Easing.bezier(0.32, 0.72, 0, 1); // page-turn: quick start, long gentle settle
 const COLLAPSE_MS = 260;
-const BACK_EDGE = 32; // dp: Android's back-gesture zones at each screen edge // let the navigator fold into the circle before the page moves
+const BACK_EDGE = 32; // dp: Android's back-gesture zones at each screen edge
+const HOLD_MS = 350; // a drag that starts after holding this long is text selection // let the navigator fold into the circle before the page moves
 
 // Where a flick would come to rest, and resistance past an edge (worklets).
 function project(velocity: number) {
@@ -207,6 +209,8 @@ function Browser({ home }: { home: string }) {
   const [toast, setToast] = useState<(Toast & { url: string }) | null>(null);
   const [certWarning, setCertWarning] = useState<CertWarning | null>(null);
   const [menu, setMenu] = useState<LinkTarget | null>(null);
+  // Select-text mode: the page as one selectable text (see SelectView); null = off.
+  const [selectAt, setSelectAt] = useState<number | null>(null);
   const [findQuery, setFindQuery] = useState('');
   const [findIndex, setFindIndex] = useState(0);
   const [tabs, setTabs] = useState<TabState[]>([
@@ -337,7 +341,7 @@ function Browser({ home }: { home: string }) {
           openSection('identities');
         } else if (res.status >= 40 && pageRef.current) {
           // A failure on top of a page: say so in a toast and keep the page.
-          setToast({ id, url, ...describeStatus(res.status, res.meta) });
+          setToast({ id, url, ...describeStatus(res.status, res.meta), full: `${res.status} ${res.meta}`.trim() });
         } else {
           show({ id, url: res.url, state: 'done', res }, mode, instant);
           putCached(res);
@@ -378,7 +382,8 @@ function Browser({ home }: { home: string }) {
           const res: GeminiResponse = { url: saved.url, status: saved.status, meta: saved.meta, body: saved.body };
           show({ id, url, state: 'done', res, cached: { at: saved.at, offline: true } }, mode, instant);
         } else if (pageRef.current) {
-          setToast({ id, url, ...describeError(e, url) }); // keep the page, explain in a toast
+          // keep the page, explain in a toast (the full error is one tap away)
+          setToast({ id, url, ...describeError(e, url), full: `${url}\n${String(e?.message ?? e)}` });
         } else {
           show({ id, url, state: 'error', message: String(e?.message ?? e) }, mode, instant); // nothing to keep yet
         }
@@ -594,6 +599,28 @@ function Browser({ home }: { home: string }) {
     [navigate, collapseThen, show],
   );
 
+  /** Long-press on page text (or the navigator's Select text): select across the whole page. */
+  const enterSelect = useCallback(() => {
+    const y = lastY.get(); // read here, not during render
+    collapseThen(() => {
+      showNav(); // the ✓ (Done) must be visible
+      setSelectAt(y);
+      setToast({
+        id: Date.now(),
+        url: '',
+        kind: 'info',
+        icon: 'text-outline',
+        title: 'Text selection',
+        detail: 'Long-press to select. Tap ✓ when done.',
+        retry: false,
+      });
+    });
+  }, [lastY, collapseThen, showNav]);
+  const exitSelect = useCallback(() => {
+    setSelectAt(null);
+    setToast((current) => (current?.kind === 'info' ? null : current));
+  }, []);
+
   /** Stop a slow load: abandon the request and keep the page you're on. */
   const stopLoading = useCallback(() => {
     reqId.current++;
@@ -643,6 +670,7 @@ function Browser({ home }: { home: string }) {
   backRef.current = () => {
     if (Date.now() - touchClosedAt.current < 500) return true;
     if (menu) return (setMenu(null), true);
+    if (selectAt !== null) return (exitSelect(), true);
     if (viewer) return (setViewer(null), true);
     if (openRef.current || section !== 'none') return (close(), true);
     return goBack();
@@ -653,6 +681,7 @@ function Browser({ home }: { home: string }) {
   }, []);
 
   const lines = useMemo(() => linesFor(page), [page]);
+  useEffect(() => setSelectAt(null), [page?.id]); // a new page ends select mode
   const outgoingLines = useMemo(() => linesFor(outgoing), [outgoing]);
 
   // The empty page opens with the navigator expanded (identity · address · settings),
@@ -998,9 +1027,10 @@ function Browser({ home }: { home: string }) {
     async (url?: string) => {
       const target = url ?? newTabUrl;
       const ready = await preload(target);
-      slide(1, { id: -1, url: target, title: isInternal(target) ? 'New tab' : '' }, () => commitNew(target, ready));
+      const known = visits.find((v) => v.url === target)?.title ?? ''; // its title from history
+      slide(1, { id: -1, url: target, title: isInternal(target) ? 'New tab' : known }, () => commitNew(target, ready));
     },
-    [slide, commitNew, newTabUrl, preload],
+    [slide, commitNew, newTabUrl, preload, visits],
   );
   const closeTab = useCallback(
     (id: number) => {
@@ -1036,24 +1066,33 @@ function Browser({ home }: { home: string }) {
   // Android's back gesture is a horizontal drag from either screen edge. Drags that
   // start in those edge zones belong to the system, never to tab switching.
   const fromEdge = useSharedValue(0);
+  // A long-press then drag is text selection, not a tab swipe: a drag that only starts
+  // after the finger held still is left alone.
+  const touchedAt = useSharedValue(0);
+  const heldFirst = useSharedValue(0);
   const pan = usePanGesture({
-    enabled: !open && !viewer && !menu,
+    enabled: !open && !viewer && !menu && selectAt === null, // selection drags aren't tab swipes
     activeOffsetX: [-24, 24], // horizontal intent…
     failOffsetY: [-14, 14], // …while vertical movement stays page scrolling
     onBegin: (e) => {
       'worklet';
       fromEdge.set(e.absoluteX < BACK_EDGE || e.absoluteX > screenW - BACK_EDGE ? 1 : 0);
+      touchedAt.set(Date.now());
+    },
+    onActivate: () => {
+      'worklet';
+      heldFirst.set(Date.now() - touchedAt.get() > HOLD_MS ? 1 : 0);
     },
     onUpdate: (e) => {
       'worklet';
-      if (fromEdge.get()) return;
+      if (fromEdge.get() || heldFirst.get()) return;
       let x = e.translationX;
       if ((x > 0 && !hasPrev.get()) || (x < 0 && !hasNext.get())) x = rubberband(x, screenW) * 0.5; // nothing there
       pageX.set(x);
     },
     onDeactivate: (e) => {
       'worklet';
-      if (fromEdge.get()) return; // the system back gesture had it
+      if (fromEdge.get() || heldFirst.get()) return; // the system back gesture, or text selection
       const landing = pageX.get() + project(e.velocityX);
       const spring = { duration: 320, dampingRatio: 1, velocity: e.velocityX, overshootClamping: true };
       if (landing < -screenW * 0.35 && hasNext.get()) {
@@ -1175,6 +1214,7 @@ function Browser({ home }: { home: string }) {
                   canRefresh={!!page && !isInternal(page.url)}
                   find={find}
                   onReady={onMainReady}
+                  onSelectText={enterSelect}
                 />
               </Animated.View>
               {outgoing && (
@@ -1234,6 +1274,16 @@ function Browser({ home }: { home: string }) {
         </View>
       </GestureDetector>
 
+      {selectAt !== null && page && (
+        <Animated.View
+          style={StyleSheet.absoluteFill}
+          entering={reduced ? undefined : FadeIn.duration(180)}
+          exiting={reduced ? undefined : FadeOut.duration(140)}
+        >
+          <SelectView lines={lines} t={t} initialY={selectAt} contentStyle={contentStyle} />
+        </Animated.View>
+      )}
+
       <Navigator
         t={t}
         open={open}
@@ -1264,6 +1314,9 @@ function Browser({ home }: { home: string }) {
         onToastRetry={retryToast}
         onToastDismiss={dismissToast}
         onStop={stopLoading}
+        selecting={selectAt !== null}
+        onSelectText={enterSelect}
+        onDoneSelecting={exitSelect}
         bookmarks={bookmarks.items}
         bookmarked={bookmarked}
         onToggleBookmark={toggleBookmark}
@@ -1361,23 +1414,20 @@ function TabPeek({ info, side, x, width }: { info: TabInfo; side: 1 | -1; x: Sha
   const preview = usePreviewColors();
   const c = preview(info.url);
   const empty = info.url.startsWith('about:');
-  const host = empty ? 'Empty page' : displayUrl(info.url).host;
+  const { host, path } = empty ? { host: 'Empty page', path: '' } : displayUrl(info.url);
   const style = useAnimatedStyle(() => ({ transform: [{ translateX: x.get() + side * width }] }));
   return (
     <Animated.View
       pointerEvents="none"
       style={[StyleSheet.absoluteFill, styles.peek, { backgroundColor: c.bg }, style]}
     >
-      <View style={[styles.peekTile, { backgroundColor: c.primaryContainer }]}>
-        <Text style={[styles.peekInitial, { color: c.onPrimaryContainer }]}>
-          {empty ? 'N' : host.charAt(0).toUpperCase() || '·'}
-        </Text>
-      </View>
+      {/* Just the name and the address while the page itself is on its way. */}
       <Text numberOfLines={2} style={[styles.peekTitle, { color: c.fg }]}>
         {info.title || host}
       </Text>
       <Text numberOfLines={1} style={[styles.peekHost, { color: c.muted }]}>
         {host}
+        {path}
       </Text>
     </Animated.View>
   );
@@ -1398,15 +1448,6 @@ function fadeThrough(revealed: boolean, reduced: boolean) {
 const styles = StyleSheet.create({
   root: { flex: 1 },
   peek: { alignItems: 'center', justifyContent: 'center', paddingHorizontal: 40, gap: 10 },
-  peekTile: {
-    width: 64,
-    height: 64,
-    borderRadius: 20,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: 6,
-  },
-  peekInitial: { fontSize: 26, fontWeight: '600' },
   peekTitle: { fontSize: 20, fontWeight: '500', textAlign: 'center' },
   peekHost: { fontSize: 14 },
 });

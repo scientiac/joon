@@ -31,6 +31,7 @@ import type { Visit } from '../history';
 import type { Color, Theme } from '../theme';
 import { displayUrl } from '../url';
 import { RETAIN } from './m3';
+import { INFO_MS, TOAST_H, ToastCard, type Toast } from './Toast';
 import { HistorySection } from './sections/HistorySection';
 import { IdentitiesSection } from './sections/IdentitiesSection';
 import type { Bookmark } from '../bookmarks';
@@ -95,6 +96,9 @@ type Props = {
   onToastRetry: () => void;
   onToastDismiss: () => void;
   onStop: () => void; // abandon a slow load
+  selecting: boolean; // select-text mode: the circle becomes Done
+  onSelectText: () => void;
+  onDoneSelecting: () => void;
   bookmarks: Bookmark[];
   bookmarked: boolean;
   onToggleBookmark: () => void;
@@ -111,11 +115,7 @@ type Props = {
   onTrust: () => void;
 };
 
-/** A problem the page can't fix, shown as a toast growing out of the navigator. */
-export type Toast = { id: number; title: string; detail?: string; retry: boolean };
-
-const TOAST_H = 64;
-const TOAST_MS = 5000;
+export type { Toast } from './Toast';
 
 /**
  * The navigator: the single place every control lives.
@@ -145,6 +145,8 @@ export const Navigator = memo(function Navigator(p: Props) {
   const openV = useSharedValue(0);
   const toastV = useSharedValue(0);
   const [shownToast, setShownToast] = useState<Toast | undefined>(p.toast); // kept while it shrinks away
+  const [toastExpanded, setToastExpanded] = useState(false);
+  const toastH = useSharedValue(TOAST_H); // follows the measured content (collapsed or expanded)
   const sectionV = useSharedValue(0); // pixel height of the section area
 
   const W = width - MARGIN * 2;
@@ -181,17 +183,21 @@ export const Navigator = memo(function Navigator(p: Props) {
     else openV.set(withSpring(0, PHASE));
   }, [open, openV, sectionV]);
 
-  // Toast: grow out of the circle, linger, then tuck back in.
-  const { onToastDismiss } = p;
+  // Toast: grows out of the circle and stays until dismissed (errors never vanish
+  // before you've read them). Tapping it expands to the full error.
   useEffect(() => {
     if (!p.toast) {
       toastV.set(withSpring(0, SPRING));
       return;
     }
     setShownToast(p.toast);
+    setToastExpanded(false);
     toastV.set(withSpring(1, SPRING));
-    const timer = setTimeout(onToastDismiss, TOAST_MS);
-    return () => clearTimeout(timer);
+    // Information (e.g. "Text selection") fades on its own; errors stay until dismissed.
+    if (p.toast.kind === 'info') {
+      const timer = setTimeout(p.onToastDismiss, INFO_MS);
+      return () => clearTimeout(timer);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [p.toast?.id]);
 
@@ -264,8 +270,11 @@ export const Navigator = memo(function Navigator(p: Props) {
 
   const toastStyle = useAnimatedStyle(() => {
     const v = toastV.get();
+    const h = toastH.get();
     return {
       width: COLLAPSED + v * (W - COLLAPSED),
+      height: h,
+      borderRadius: interpolate(h, [TOAST_H, TOAST_H + 48], [TOAST_H / 2, 24], Extrapolation.CLAMP),
       opacity: interpolate(v, [0, 0.25], [0, 1], Extrapolation.CLAMP),
       transform: [{ translateY: (1 - v) * (TOAST_H + 10) }, { scale: interpolate(v, [0, 1], [0.85, 1]) }],
     };
@@ -407,7 +416,7 @@ export const Navigator = memo(function Navigator(p: Props) {
                   {p.loading ? (
                     <ActivityIndicator color={t.accent} />
                   ) : (
-                    <Ionicons name="compass-outline" size={24} color={t.accent} />
+                    <Ionicons name={p.selecting ? 'checkmark' : 'compass-outline'} size={24} color={t.accent} />
                   )}
                 </Animated.View>
                 <Animated.View style={[styles.icon, gearStyle]}>
@@ -446,6 +455,7 @@ export const Navigator = memo(function Navigator(p: Props) {
                     onToggleBookmark={p.onToggleBookmark}
                     onRemoveBookmark={p.onRemoveBookmark}
                     onFind={() => p.onSection('find')}
+                    onSelectText={p.onSelectText}
                     onNewTab={p.onNewTab}
                     onClear={p.onClearHistory}
                   />
@@ -497,8 +507,8 @@ export const Navigator = memo(function Navigator(p: Props) {
             <Pressable
               pressRetentionOffset={RETAIN}
               style={StyleSheet.absoluteFill}
-              onPressIn={previewOpen}
-              onPress={commitOpen}
+              onPressIn={p.selecting ? undefined : previewOpen}
+              onPress={p.selecting ? p.onDoneSelecting : commitOpen}
               onPressOut={settleIfCancelled}
               accessibilityRole="button"
               accessibilityLabel="Open navigator"
@@ -510,43 +520,24 @@ export const Navigator = memo(function Navigator(p: Props) {
       {/* Toast layer: separate from the navigator so it stays visible even when the
           navigator is tucked away while reading. Only the keyboard moves it. */}
       <Animated.View style={[styles.anchor, { bottom: p.bottom }, liftStyle]} pointerEvents="box-none">
-        {/* Toast: rises out of the circle and stretches left; tap to dismiss. */}
+        {/* Toast: rises out of the circle and stretches left; tap to expand the full error. */}
         <Animated.View
           pointerEvents={p.toast ? 'auto' : 'none'}
           style={[styles.toast, { backgroundColor: t.chrome }, toastStyle]}
         >
-          <Animated.View style={[styles.toastRow, { width: W }, toastContentStyle]}>
-            <Pressable
-              pressRetentionOffset={RETAIN}
-              onPress={p.onToastDismiss}
-              android_ripple={{ color: t.ripple }}
-              accessibilityRole="alert"
-              style={styles.toastMain}
-            >
-              <View style={[styles.toastIcon, { backgroundColor: t.surface }]}>
-                <Ionicons name="cloud-offline-outline" size={18} color={t.error} />
-              </View>
-              <View style={styles.flex}>
-                <Text numberOfLines={1} style={[styles.toastTitle, { color: t.fg }]}>
-                  {shownToast?.title}
-                </Text>
-                {!!shownToast?.detail && (
-                  <Text numberOfLines={1} style={[styles.toastDetail, { color: t.muted }]}>
-                    {shownToast.detail}
-                  </Text>
-                )}
-              </View>
-            </Pressable>
-            {shownToast?.retry && (
-              <Pressable
-                pressRetentionOffset={RETAIN}
-                onPress={p.onToastRetry}
-                android_ripple={{ color: t.ripple, borderless: true }}
-                accessibilityRole="button"
-                style={styles.toastAction}
-              >
-                <Text style={[styles.toastActionText, { color: t.accent }]}>Retry</Text>
-              </Pressable>
+          {/* Bottom-anchored, so expanding grows upward like a navigator section. */}
+          <Animated.View style={[styles.toastContent, toastContentStyle]}>
+            {shownToast && (
+              <ToastCard
+                t={t}
+                toast={shownToast}
+                width={W}
+                expanded={toastExpanded}
+                onToggle={() => setToastExpanded((e) => !e)}
+                onRetry={p.onToastRetry}
+                onDismiss={p.onToastDismiss}
+                onHeight={(h) => toastH.set(withSpring(h, PHASE))}
+              />
             )}
           </Animated.View>
         </Animated.View>
@@ -708,8 +699,6 @@ const styles = StyleSheet.create({
     position: 'absolute',
     right: MARGIN,
     bottom: COLLAPSED + 10,
-    height: TOAST_H,
-    borderRadius: TOAST_H / 2,
     overflow: 'hidden',
     elevation: 10,
     shadowColor: '#000',
@@ -717,13 +706,7 @@ const styles = StyleSheet.create({
     shadowRadius: 18,
     shadowOffset: { width: 0, height: 6 },
   },
-  toastRow: { position: 'absolute', top: 0, right: 0, bottom: 0, flexDirection: 'row', alignItems: 'center' },
-  toastMain: { flex: 1, alignSelf: 'stretch', flexDirection: 'row', alignItems: 'center', gap: 12, paddingLeft: 14 },
-  toastIcon: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },
-  toastTitle: { fontSize: 15, fontWeight: '500' },
-  toastDetail: { fontSize: 13, marginTop: 1 },
-  toastAction: { height: TOAST_H, paddingHorizontal: 18, justifyContent: 'center' },
-  toastActionText: { fontSize: 14, fontWeight: '500' },
+  toastContent: { position: 'absolute', right: 0, bottom: 0 },
   flex: { flex: 1 },
   tabCount: {
     minWidth: 20,

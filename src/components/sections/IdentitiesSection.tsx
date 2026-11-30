@@ -3,7 +3,9 @@ import { useState } from 'react';
 import { Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { capsuleScope, useIdentities, type Identity } from '../../identities';
 import { exportToFile, importFromFiles } from '../../identityFiles';
-import type { Theme } from '../../theme';
+import { useSettings } from '../../settings';
+import { defaultSeed, huesForSeed, siteRoles, siteRoot } from '../../siteColors';
+import { useSiteSeeds, type Theme } from '../../theme';
 import { displayUrl } from '../../url';
 import { Button, Card, M3Switch, Segmented } from '../m3';
 import { SectionHeader } from './SectionHeader';
@@ -91,7 +93,65 @@ export function IdentitiesSection({ t, url, request, maxHeight, onChanged }: Pro
           ))}
 
         {error && <Text style={[styles.error, { color: t.error }]}>{error}</Text>}
+
+        {!url.startsWith('about:') && <SeedRow t={t} url={url} />}
       </ScrollView>
+    </View>
+  );
+}
+
+/**
+ * Lagrange's palette seed: the text a site's colours are derived from (normally its
+ * host, or the "~user" part). Changing it changes how the site looks; ✕ restores it.
+ */
+function SeedRow({ t, url }: { t: Theme; url: string }) {
+  const { siteSeeds, setSiteSeed } = useSiteSeeds();
+  const { settings } = useSettings();
+  const root = siteRoot(url);
+  const saved = siteSeeds[root] ?? '';
+  const [draft, setDraft] = useState(saved);
+  const seed = draft.trim() || defaultSeed(url);
+  const preview = siteRoles(huesForSeed(seed), t.dark); // live, while typing
+  const commit = () => {
+    const next = draft.trim() || null;
+    if (next !== (saved || null)) setSiteSeed(root, next); // only when it actually changed
+  };
+
+  return (
+    <View style={[styles.seed, { borderTopColor: t.border }]}>
+      <Text style={[styles.seedLabel, { color: t.muted }]}>
+        Colour seed{settings.siteColors ? '' : ' · site colours are off'}
+      </Text>
+      <View style={[styles.seedField, { backgroundColor: t.surface }]}>
+        <View style={[styles.swatch, { backgroundColor: preview.accent }]} />
+        <View style={[styles.swatch, { backgroundColor: preview.accentSoft }]} />
+        <TextInput
+          value={draft}
+          onChangeText={setDraft}
+          onEndEditing={commit} // fires on Enter and when the field loses focus
+          placeholder={defaultSeed(url)}
+          placeholderTextColor={t.muted}
+          autoCapitalize="none"
+          autoCorrect={false}
+          returnKeyType="done"
+          style={[styles.seedInput, { color: t.fg }]}
+        />
+        {!!saved && (
+          <Pressable
+            pressRetentionOffset={RETAIN}
+            onPress={() => {
+              setDraft('');
+              setSiteSeed(root, null);
+            }}
+            hitSlop={8}
+            android_ripple={{ color: t.ripple, borderless: true, radius: 18 }}
+            accessibilityLabel="Use the default seed"
+            style={styles.seedClear}
+          >
+            <Ionicons name="close" size={18} color={t.muted} />
+          </Pressable>
+        )}
+      </View>
     </View>
   );
 }
@@ -333,6 +393,20 @@ const initials = (name: string) =>
     .join('') || '?';
 
 const styles = StyleSheet.create({
+  seed: { marginTop: 10, paddingTop: 12, paddingHorizontal: 8, borderTopWidth: StyleSheet.hairlineWidth, gap: 8 },
+  seedLabel: { fontSize: 12, fontWeight: '500', letterSpacing: 0.4 },
+  seedField: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    borderRadius: 24,
+    paddingLeft: 14,
+    paddingRight: 6,
+    height: 48,
+  },
+  swatch: { width: 16, height: 16, borderRadius: 8 },
+  seedInput: { flex: 1, fontSize: 15, height: 48, paddingLeft: 4 },
+  seedClear: { width: 36, height: 36, alignItems: 'center', justifyContent: 'center' },
   shrink: { flexShrink: 1 }, // lets the list scroll inside the section's maxHeight
   body: { paddingHorizontal: 12, paddingBottom: 14, gap: 6 },
   bannerTitle: { flexDirection: 'row', alignItems: 'center', gap: 8 },
