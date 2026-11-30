@@ -1,0 +1,366 @@
+import Ionicons from '@expo/vector-icons/Ionicons';
+import { useState } from 'react';
+import { Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { capsuleScope, useIdentities, type Identity } from '../../identities';
+import { exportToFile, importFromFiles } from '../../identityFiles';
+import type { Theme } from '../../theme';
+import { displayUrl } from '../../url';
+import { Button, Card, M3Switch, Segmented } from '../m3';
+import { SectionHeader } from './SectionHeader';
+
+type Props = {
+  t: Theme;
+  url: string; // page the navigator is on
+  request?: { status: number; meta: string }; // capsule answered 60/61/62
+  maxHeight: number;
+  onChanged: () => void; // identity for this page changed: reload it
+};
+
+/** Client certificates: one switch per identity decides who this capsule sees. */
+export function IdentitiesSection({ t, url, request, maxHeight, onChanged }: Props) {
+  const ids = useIdentities();
+  const [creating, setCreating] = useState(ids.items.length === 0);
+  const [openId, setOpenId] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const current = ids.forUrl(url);
+  const capsule = capsuleScope(url);
+
+  const useHere = (identity: Identity, on: boolean) => {
+    if (on) ids.addScope(identity.id, capsule);
+    else for (const s of identity.scopes) if (url.startsWith(s)) ids.removeScope(identity.id, s);
+    onChanged();
+  };
+
+  const added = (identity: Identity) => {
+    setCreating(false);
+    setError(null);
+    if (request) useHere(identity, true); // the capsule asked: use it right away
+  };
+
+  const importFile = async () => {
+    try {
+      const files = await importFromFiles();
+      if (files) added(await ids.importPem(files.cert, files.key));
+    } catch (e: any) {
+      setError(String(e?.message ?? e));
+    }
+  };
+
+  return (
+    <View style={{ maxHeight }}>
+      <SectionHeader
+        t={t}
+        title="Identities"
+        action={
+          creating
+            ? ids.items.length
+              ? { label: 'Cancel', onPress: () => setCreating(false) }
+              : undefined
+            : { label: 'New', onPress: () => setCreating(true) }
+        }
+      />
+      <ScrollView keyboardShouldPersistTaps="handled" style={styles.shrink} contentContainerStyle={styles.body}>
+        {request && <RequestBanner t={t} request={request} host={displayUrl(capsule).host} />}
+
+        {creating && (
+          <CreateForm
+            t={t}
+            onImport={importFile}
+            onCreate={async (name, years) => added(await ids.create(name, years))}
+          />
+        )}
+
+        {!creating &&
+          ids.items.map((identity) => (
+            <IdentityRow
+              key={identity.id}
+              t={t}
+              identity={identity}
+              inUse={current?.identity.id === identity.id}
+              expanded={openId === identity.id}
+              onToggleExpanded={() => setOpenId((cur) => (cur === identity.id ? null : identity.id))}
+              url={url}
+              onUseHere={(on) => useHere(identity, on)}
+              onRemoveSite={(scope) => {
+                ids.removeScope(identity.id, scope);
+                if (url.startsWith(scope)) onChanged(); // it was active on this page: reload anonymously
+              }}
+              onError={setError}
+            />
+          ))}
+
+        {error && <Text style={[styles.error, { color: t.error }]}>{error}</Text>}
+      </ScrollView>
+    </View>
+  );
+}
+
+function RequestBanner({ t, request, host }: { t: Theme; request: { status: number; meta: string }; host: string }) {
+  const title =
+    request.status === 60
+      ? `${host} wants an identity`
+      : request.status === 61
+        ? 'Not allowed with this identity'
+        : 'Identity not accepted';
+  return (
+    <Card t={t} tone="primary">
+      <View style={styles.bannerTitle}>
+        <Ionicons name="key-outline" size={18} color={t.onPrimaryContainer} />
+        <Text style={[styles.bannerText, { color: t.onPrimaryContainer, fontWeight: '500' }]}>{title}</Text>
+      </View>
+    </Card>
+  );
+}
+
+function IdentityRow({
+  t,
+  identity,
+  inUse,
+  expanded,
+  onToggleExpanded,
+  url,
+  onUseHere,
+  onRemoveSite,
+  onError,
+}: {
+  t: Theme;
+  identity: Identity;
+  inUse: boolean;
+  expanded: boolean;
+  onToggleExpanded: () => void;
+  url: string;
+  onUseHere: (on: boolean) => void;
+  onRemoveSite: (scope: string) => void;
+  onError: (message: string | null) => void;
+}) {
+  const ids = useIdentities();
+  const [renaming, setRenaming] = useState(false);
+  const [name, setName] = useState(identity.name);
+  const [saved, setSaved] = useState<string | null>(null);
+  const expired = identity.expires < Date.now();
+
+  const exportIt = async () => {
+    try {
+      const file = await exportToFile(identity.name, await ids.exportPem(identity.id));
+      if (file) setSaved(file);
+    } catch (e: any) {
+      onError(String(e?.message ?? e));
+    }
+  };
+  const deleteIt = () =>
+    Alert.alert(`Delete “${identity.name}”?`, 'Capsules that know you by it won’t recognise you again.', [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Delete', style: 'destructive', onPress: () => ids.remove(identity.id) },
+    ]);
+  const commitName = () => {
+    if (name.trim()) ids.rename(identity.id, name.trim());
+    setRenaming(false);
+  };
+
+  return (
+    <View style={[styles.rowClip, { backgroundColor: inUse ? t.accentSoft : 'transparent' }]}>
+      <View style={styles.row}>
+        <Pressable onPress={onToggleExpanded} android_ripple={{ color: t.ripple }} style={styles.rowMain}>
+          <View style={[styles.avatar, { backgroundColor: inUse ? t.accent : t.primaryContainer }]}>
+            <Text style={[styles.avatarText, { color: inUse ? t.onAccent : t.onPrimaryContainer }]}>
+              {initials(identity.name)}
+            </Text>
+          </View>
+          {renaming ? (
+            <TextInput
+              value={name}
+              onChangeText={setName}
+              autoFocus
+              selectTextOnFocus
+              onSubmitEditing={commitName}
+              onBlur={commitName}
+              returnKeyType="done"
+              style={[styles.renameField, { color: t.fg, borderColor: t.accent }]}
+            />
+          ) : (
+            <View style={styles.rowText}>
+              <Text numberOfLines={1} style={[styles.rowTitle, { color: inUse ? t.onAccentSoft : t.fg }]}>
+                {identity.name}
+              </Text>
+              {expired && <Text style={[styles.rowDetail, { color: t.error }]}>Expired</Text>}
+            </View>
+          )}
+        </Pressable>
+        <M3Switch t={t} value={inUse} onChange={onUseHere} label={`Use ${identity.name} on this page`} />
+      </View>
+
+      {expanded && (
+        <View style={styles.detail}>
+          <View style={[styles.sites, { backgroundColor: t.bg }]}>
+            {identity.scopes.length === 0 ? (
+              <Text style={[styles.sitesEmpty, { color: t.muted }]}>Not active on any capsule</Text>
+            ) : (
+              identity.scopes.map((scope, i) => (
+                <SiteRow
+                  key={scope}
+                  t={t}
+                  scope={scope}
+                  here={url.startsWith(scope)}
+                  divider={i > 0}
+                  onRemove={() => onRemoveSite(scope)}
+                />
+              ))
+            )}
+          </View>
+          {saved && <Text style={[styles.saved, { color: t.muted }]}>Saved {saved}</Text>}
+          <View style={styles.actions}>
+            <Button t={t} variant="text" label="Rename" onPress={() => setRenaming(true)} />
+            <Button t={t} variant="text" label="Export" onPress={exportIt} />
+            <Button t={t} variant="text" label="Delete" danger onPress={deleteIt} />
+          </View>
+        </View>
+      )}
+    </View>
+  );
+}
+
+/** A capsule an identity is active on: host first, path quieter, a tag if it covers this page. */
+function SiteRow({
+  t,
+  scope,
+  here,
+  divider,
+  onRemove,
+}: {
+  t: Theme;
+  scope: string;
+  here: boolean;
+  divider: boolean;
+  onRemove: () => void;
+}) {
+  const { host, path } = displayUrl(scope);
+  return (
+    <View style={[styles.site, divider && { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: t.border }]}>
+      <View style={[styles.siteIcon, { backgroundColor: t.accentSoft }]}>
+        <Text style={[styles.siteInitial, { color: t.onAccentSoft }]}>{host.charAt(0).toUpperCase()}</Text>
+      </View>
+      <View style={styles.flex}>
+        <Text numberOfLines={1} style={[styles.siteHost, { color: t.fg }]}>
+          {host}
+          <Text style={{ color: t.muted, fontWeight: '400' }}>{path.replace(/\/$/, '')}</Text>
+        </Text>
+        {here && <Text style={[styles.siteHere, { color: t.accent }]}>Current page</Text>}
+      </View>
+      <Pressable
+        hitSlop={8}
+        onPress={onRemove}
+        android_ripple={{ color: t.ripple, borderless: true, radius: 18 }}
+        accessibilityRole="button"
+        accessibilityLabel={`Stop using on ${host}${path}`}
+        style={styles.siteRemove}
+      >
+        <Ionicons name="close" size={18} color={t.muted} />
+      </Pressable>
+    </View>
+  );
+}
+
+function CreateForm({
+  t,
+  onCreate,
+  onImport,
+}: {
+  t: Theme;
+  onCreate: (name: string, years: number) => Promise<void>;
+  onImport: () => void;
+}) {
+  const [name, setName] = useState('');
+  const [years, setYears] = useState<'1' | '5' | '20'>('5');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const submit = async () => {
+    if (!name.trim()) return setError('Needs a name.');
+    setBusy(true);
+    setError(null);
+    try {
+      await onCreate(name.trim(), Number(years));
+    } catch (e: any) {
+      setError(String(e?.message ?? e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <View style={styles.form}>
+      <TextInput
+        value={name}
+        onChangeText={setName}
+        placeholder="Name"
+        placeholderTextColor={t.muted}
+        style={[styles.field, { color: t.fg, backgroundColor: t.surface }]}
+        onSubmitEditing={submit}
+        returnKeyType="done"
+      />
+      <Segmented
+        t={t}
+        value={years}
+        onChange={setYears}
+        options={[
+          ['1', '1 year'],
+          ['5', '5 years'],
+          ['20', '20 years'],
+        ]}
+      />
+      {error && <Text style={[styles.error, { color: t.error }]}>{error}</Text>}
+      <View style={styles.formActions}>
+        <Button t={t} variant="text" label="Import file" icon="document-outline" onPress={onImport} disabled={busy} />
+        <Button t={t} label={busy ? 'Creating…' : 'Create'} icon="add" loading={busy} onPress={submit} />
+      </View>
+    </View>
+  );
+}
+
+const initials = (name: string) =>
+  name
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((w) => w[0]!.toUpperCase())
+    .join('') || '?';
+
+const styles = StyleSheet.create({
+  shrink: { flexShrink: 1 }, // lets the list scroll inside the section's maxHeight
+  body: { paddingHorizontal: 12, paddingBottom: 14, gap: 6 },
+  bannerTitle: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  bannerText: { fontSize: 15, lineHeight: 21 },
+  rowClip: { borderRadius: 20, overflow: 'hidden' },
+  row: { flexDirection: 'row', alignItems: 'center', paddingRight: 12 },
+  rowMain: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 14,
+    paddingLeft: 12,
+    paddingRight: 8,
+    paddingVertical: 10,
+  },
+  avatar: { width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center' },
+  avatarText: { fontSize: 15, fontWeight: '600' },
+  rowText: { flex: 1 },
+  rowTitle: { fontSize: 16, fontWeight: '500' },
+  rowDetail: { fontSize: 13, marginTop: 2 },
+  renameField: { flex: 1, fontSize: 16, borderBottomWidth: 2, paddingVertical: 4 },
+  detail: { paddingHorizontal: 16, paddingBottom: 4, gap: 6 },
+  sites: { borderRadius: 16, overflow: 'hidden' },
+  sitesEmpty: { fontSize: 14, padding: 14 },
+  site: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingLeft: 12, paddingRight: 4, paddingVertical: 8 },
+  siteIcon: { width: 28, height: 28, borderRadius: 14, alignItems: 'center', justifyContent: 'center' },
+  siteInitial: { fontSize: 13, fontWeight: '600' },
+  siteHost: { fontSize: 15, fontWeight: '500' },
+  siteHere: { fontSize: 12, fontWeight: '500', marginTop: 1 },
+  siteRemove: { width: 36, height: 36, alignItems: 'center', justifyContent: 'center' },
+  saved: { fontSize: 13 },
+  actions: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end', marginHorizontal: -8 },
+  form: { gap: 10, paddingHorizontal: 8 },
+  formActions: { flexDirection: 'row', justifyContent: 'space-between', gap: 8, marginTop: 2 },
+  field: { minHeight: 48, borderRadius: 12, paddingHorizontal: 14, fontSize: 15 },
+  error: { fontSize: 13, paddingHorizontal: 8 },
+  flex: { flex: 1 },
+});

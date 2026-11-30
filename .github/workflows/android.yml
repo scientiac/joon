@@ -1,0 +1,98 @@
+# Builds a signed release APK on GitHub's runners — no EAS account or services involved.
+# Every push to master/main uploads the APK as a workflow artifact.
+# Pushing a tag like v0.1.0 also attaches the APK to a GitHub Release.
+#
+# Signing uses four repository secrets (Settings → Secrets and variables → Actions):
+#   ANDROID_KEYSTORE_BASE64   base64 of the release .jks
+#   ANDROID_KEYSTORE_PASSWORD
+#   ANDROID_KEY_ALIAS
+#   ANDROID_KEY_PASSWORD
+# Without them (e.g. pull requests from forks) the APK is signed with the debug key.
+name: Android build
+
+on:
+  push:
+    branches: [main, master]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # needed to create releases on tag pushes
+    env:
+      VERSION_CODE: ${{ github.run_number }} # read by app.config.js
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v5
+
+      - run: npm ci
+
+      - name: Typecheck
+        run: npx tsc --noEmit
+
+      # Generates the android/ project from app.json + app.config.js (Continuous Native Generation).
+      - name: Prebuild
+        run: npx expo prebuild --platform android --clean --no-install
+
+      - name: Restore release keystore
+        id: keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release.jks"
+            echo "path=$RUNNER_TEMP/release.jks" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::No ANDROID_KEYSTORE_BASE64 secret: signing with the debug key."
+          fi
+
+      # arm64-v8a covers practically every modern phone; drop the flag to build all ABIs.
+      - name: Assemble release APK
+        working-directory: android
+        env:
+          JOON_KEYSTORE_PATH: ${{ steps.keystore.outputs.path }}
+          JOON_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          JOON_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          JOON_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: ./gradlew assembleRelease --no-daemon -PreactNativeArchitectures=arm64-v8a
+
+      - name: Verify signature and rename APK
+        run: |
+          APK=android/app/build/outputs/apk/release/app-release.apk
+          APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
+          "$APKSIGNER" verify --print-certs "$APK" | grep -E "Signer #1 certificate (DN|SHA-256)"
+          VERSION=$(node -p "require('./app.json').expo.version")
+          mv "$APK" "joon-${VERSION}-${VERSION_CODE}.apk"
+
+      - name: Remove keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release.jks"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: joon-apk
+          path: joon-*.apk
+
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: joon-*.apk

@@ -23,19 +23,17 @@ npx expo install --fix      # fix incompatible package versions
 
 Run lint and typecheck before declaring any task done.
 
-## Navigation & Routing
+## Project constraints
 
-- Use **Expo Router** for all navigation. Routes live in `src/app/` — every file there is a screen, `_layout.tsx` files define navigators. Keep non-route code (components, hooks, utils) outside `src/app/`.
-- Import `Link`, `router`, and `useLocalSearchParams` from `expo-router`.
-- Docs: https://docs.expo.dev/router/introduction.md
-
-## Building with EAS
-
-Use EAS to build, sign, and submit the app in the cloud (`eas build`, `eas submit`) and to ship over-the-air updates (`eas update`) — no local Xcode or Android Studio required. Run EAS CLI as `bunx eas-cli <command>` in Bun projects, or `npx eas-cli@latest <command>` otherwise; substitute that for bare `eas` in docs examples.
-Docs: https://docs.expo.dev/eas/index.md
+- **No EAS.** Do not use `eas` CLI, EAS Build/Update/Submit, or `eas login`. Release APKs are built by `.github/workflows/android.yml` (expo prebuild + Gradle on GitHub runners).
+- **Never build or install on a device locally** (`expo run:android` etc.). Development testing happens in Expo Go.
+- No Expo Router: this is a single-screen app (`App.tsx`). Shared code lives in `src/`.
+- Gemini needs raw TLS sockets, which Expo Go lacks. `modules/gemini-socket` (local Expo module, Kotlin) does it in real builds; in Expo Go, `src/gemini.ts` falls back to the dev bridge `scripts/gemini-bridge.js`, which `metro.config.js` mounts on Metro at `/__gemini`. Keep both transports working, including client certificates (identities) and key generation.
+- Colours come from `src/theme.tsx` (Material You via `PlatformColor` on Android 12+). Those aren't JS colour strings: don't interpolate or alpha-blend theme colours; fade pre-coloured layers with opacity instead.
+- Containers of touchable native views (Switch, ScrollView, TextInput) must have real bounds. On Android a 0×0 absolutely-positioned parent silently blocks their touches while JS `Pressable`s keep working. Use `pointerEvents="box-none"` on full-size overlay containers instead.
 
 ## Rules
 
 - If `ios/` and `android/` directories do not exist, they are generated (Continuous Native Generation). Never create or edit them by hand — configure native behavior in `app.json` and config plugins.
-- Expo Go only includes its bundled native modules. After adding a library with native code, the app needs a development build: `npx expo run:ios|android` locally, or `eas build --profile development`.
+- Expo Go only includes its bundled native modules. Only add libraries that run in Expo Go, or guard them like `modules/gemini-socket` does (`requireOptionalNativeModule`).
 - Prefer recommended Expo modules over third-party libraries, and check your available skills before adding dependencies. Docs: https://docs.expo.dev/versions/latest/index.md

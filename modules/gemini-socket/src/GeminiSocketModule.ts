@@ -1,0 +1,20 @@
+import { NativeModule, requireOptionalNativeModule } from 'expo';
+
+/** Text bodies arrive decoded in `body`; anything else as base64 in `bodyBase64`. */
+export type RawResponse = { header: string; body: string; bodyBase64?: string | null };
+
+declare class GeminiSocketModule extends NativeModule<{}> {
+  request(
+    host: string,
+    port: number,
+    url: string,
+    timeoutMs: number,
+    certPem: string | null,
+    keyPem: string | null,
+  ): Promise<RawResponse>;
+  /** RSA-2048 private key, PKCS#8 PEM. */
+  generateKey(): Promise<string>;
+}
+
+// Optional: returns null inside Expo Go, where this custom native code doesn't exist.
+export default requireOptionalNativeModule<GeminiSocketModule>('GeminiSocket');
