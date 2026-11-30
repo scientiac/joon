@@ -36,7 +36,7 @@ function exchange({ url, cert, key }, tls12Only, timeoutMs = 15000) {
   const host = u.hostname;
   const port = Number(u.port || 1965);
   return new Promise((resolve, reject) => {
-    let cert = {};
+    let peer = {}; // the server's certificate (for TOFU); `cert` is the client identity
     const chunks = [];
     let size = 0;
     const socket = tls.connect(
@@ -50,10 +50,18 @@ function exchange({ url, cert, key }, tls12Only, timeoutMs = 15000) {
         ...(cert && key ? { cert, key } : {}),
       },
       () => {
-        // The server's certificate, for trust-on-first-use pinning in the app.
-        const peer = socket.getPeerCertificate();
-        cert = { certFingerprint: peer?.fingerprint256 ?? null, certExpires: peer?.valid_to ? Date.parse(peer.valid_to) : null };
-        socket.write(url + '\r\n');
+        // A throw in a socket callback would crash Metro itself: fail this request instead.
+        try {
+          // The server's certificate, for trust-on-first-use pinning in the app.
+          const presented = socket.getPeerCertificate();
+          peer = {
+            certFingerprint: presented?.fingerprint256 ?? null,
+            certExpires: presented?.valid_to ? Date.parse(presented.valid_to) : null,
+          };
+          socket.write(url + '\r\n');
+        } catch (e) {
+          socket.destroy(e);
+        }
       },
     );
     socket.setTimeout(timeoutMs, () => socket.destroy(new Error('Timed out')));
@@ -64,6 +72,13 @@ function exchange({ url, cert, key }, tls12Only, timeoutMs = 15000) {
     });
     socket.on('error', reject);
     socket.on('close', () => {
+      try {
+        finish();
+      } catch (e) {
+        reject(e);
+      }
+    });
+    const finish = () => {
       const buf = Buffer.concat(chunks);
       const i = buf.indexOf('\r\n');
       if (i < 0) return reject(new Error('Malformed response: no header line'));
@@ -80,11 +95,11 @@ function exchange({ url, cert, key }, tls12Only, timeoutMs = 15000) {
         } catch {
           body = rest.toString('utf8');
         }
-        resolve({ header, body, bodyBase64: null, ...cert });
+        resolve({ header, body, bodyBase64: null, ...peer });
       } else {
-        resolve({ header, body: '', bodyBase64: rest.toString('base64'), ...cert });
+        resolve({ header, body: '', bodyBase64: rest.toString('base64'), ...peer });
       }
-    });
+    };
   });
 }
 
