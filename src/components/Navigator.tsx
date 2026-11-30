@@ -31,10 +31,14 @@ import type { Color, Theme } from '../theme';
 import { displayUrl } from '../url';
 import { HistorySection } from './sections/HistorySection';
 import { IdentitiesSection } from './sections/IdentitiesSection';
+import type { Bookmark } from '../bookmarks';
+import { FindSection } from './sections/FindSection';
 import { InputSection, type InputRequest } from './sections/InputSection';
+import { TabsSection, type TabInfo } from './sections/TabsSection';
+import { TrustSection, type CertWarning } from './sections/TrustSection';
 import { SettingsSection } from './sections/SettingsSection';
 
-export type Section = 'none' | 'history' | 'settings' | 'identities' | 'input';
+export type Section = 'none' | 'history' | 'settings' | 'identities' | 'input' | 'tabs' | 'find' | 'trust';
 
 export const COLLAPSED = 56; // the navigator circle
 const ROW = 56; // control row height when open (same as the circle, so the icon never shifts)
@@ -82,6 +86,20 @@ type Props = {
   toast?: Toast;
   onToastRetry: () => void;
   onToastDismiss: () => void;
+  bookmarks: Bookmark[];
+  bookmarked: boolean;
+  onToggleBookmark: () => void;
+  onRemoveBookmark: (url: string) => void;
+  tabs: TabInfo[];
+  activeTab: number;
+  onSelectTab: (id: number) => void;
+  onCloseTab: (id: number) => void;
+  onNewTab: () => void;
+  find: { query: string; count: number; index: number };
+  onFindQuery: (q: string) => void;
+  onFindStep: (delta: 1 | -1) => void;
+  certWarning?: CertWarning;
+  onTrust: () => void;
 };
 
 /** A problem the page can't fix, shown as a toast growing out of the navigator. */
@@ -103,7 +121,13 @@ export const Navigator = memo(function Navigator(p: Props) {
   const { width, height: screenH } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const reduced = useReducedMotion();
-  const keyboard = useAnimatedKeyboard();
+  // Joon draws edge-to-edge behind both system bars. Without these flags Reanimated
+  // assumes it doesn't: while the keyboard is up it pushes the whole app out from
+  // under the bars, exposing the white window background where the status bar is.
+  const keyboard = useAnimatedKeyboard({
+    isStatusBarTranslucentAndroid: true,
+    isNavigationBarTranslucentAndroid: true,
+  });
   const input = useRef<ComponentRef<typeof TextInput>>(null);
   const [text, setText] = useState(p.url);
   const [kbHeight, setKbHeight] = useState(0);
@@ -299,6 +323,7 @@ export const Navigator = memo(function Navigator(p: Props) {
                     {p.canForward && (
                       <PillButton t={t} icon="arrow-forward" label="Forward" disabled={!open} onPress={p.onForward} />
                     )}
+                    <TabCount t={t} count={p.tabs.length} disabled={!open} onPress={() => p.onSection('tabs')} />
                     {!p.atHome && (
                       <PillButton t={t} icon="home-outline" label="Home" disabled={!open} onPress={p.onHome} />
                     )}
@@ -352,10 +377,41 @@ export const Navigator = memo(function Navigator(p: Props) {
                     onPick={p.onNavigate}
                     engine={p.searchEngine}
                     onGo={p.onSubmit}
+                    bookmarks={p.bookmarks}
+                    bookmarked={p.bookmarked}
+                    onToggleBookmark={p.onToggleBookmark}
+                    onRemoveBookmark={p.onRemoveBookmark}
+                    onFind={() => p.onSection('find')}
+                    onNewTab={p.onNewTab}
                     onClear={p.onClearHistory}
                   />
                 )}
                 {section === 'settings' && <SettingsSection t={t} maxHeight={maxSection} />}
+                {section === 'tabs' && (
+                  <TabsSection
+                    t={t}
+                    tabs={p.tabs}
+                    activeId={p.activeTab}
+                    maxHeight={maxSection}
+                    onSelect={p.onSelectTab}
+                    onClose={p.onCloseTab}
+                    onNew={p.onNewTab}
+                  />
+                )}
+                {section === 'find' && (
+                  <FindSection
+                    t={t}
+                    query={p.find.query}
+                    onQuery={p.onFindQuery}
+                    count={p.find.count}
+                    index={p.find.index}
+                    onPrev={() => p.onFindStep(-1)}
+                    onNext={() => p.onFindStep(1)}
+                  />
+                )}
+                {section === 'trust' && p.certWarning && (
+                  <TrustSection t={t} warning={p.certWarning} onTrust={p.onTrust} onCancel={p.onClose} />
+                )}
                 {section === 'input' && p.input && (
                   <InputSection t={t} request={p.input} maxHeight={maxSection} onSubmit={p.onAnswer} />
                 )}
@@ -467,6 +523,35 @@ function RoundButton({
   );
 }
 
+/** Tab counter: the rounded square with a number that mobile browsers use. */
+function TabCount({
+  t,
+  count,
+  disabled,
+  onPress,
+}: {
+  t: Theme;
+  count: number;
+  disabled?: boolean;
+  onPress: () => void;
+}) {
+  return (
+    <Pressable
+      onPress={onPress}
+      disabled={disabled}
+      hitSlop={4}
+      android_ripple={{ color: t.ripple, borderless: true, radius: 18 }}
+      accessibilityRole="button"
+      accessibilityLabel={`${count} ${count === 1 ? 'tab' : 'tabs'}`}
+      style={styles.pillButton}
+    >
+      <View style={[styles.tabCount, { borderColor: t.muted }]}>
+        <Text style={[styles.tabCountText, { color: t.muted }]}>{count > 99 ? ':D' : count}</Text>
+      </View>
+    </Pressable>
+  );
+}
+
 /** Small icon button inside the address pill. */
 function PillButton({
   t,
@@ -569,6 +654,16 @@ const styles = StyleSheet.create({
   toastAction: { height: TOAST_H, paddingHorizontal: 18, justifyContent: 'center' },
   toastActionText: { fontSize: 14, fontWeight: '500' },
   flex: { flex: 1 },
+  tabCount: {
+    minWidth: 20,
+    height: 20,
+    borderRadius: 6,
+    borderWidth: 1.5,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 3,
+  },
+  tabCountText: { fontSize: 11, fontWeight: '700' },
   pillButton: { width: 36, height: 36, alignItems: 'center', justifyContent: 'center' },
   displayText: { flex: 1, fontSize: 15 },
   sectionArea: { position: 'absolute', top: ROW, right: 0 },

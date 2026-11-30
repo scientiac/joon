@@ -1,7 +1,8 @@
 import Ionicons from '@expo/vector-icons/Ionicons';
-import { useMemo } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useMemo, useState } from 'react';
+import { FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
 import { addressTarget } from '../../gemini';
+import type { Bookmark } from '../../bookmarks';
 import type { Visit } from '../../history';
 import type { Theme } from '../../theme';
 import { displayUrl } from '../../url';
@@ -17,16 +18,34 @@ type Props = {
   onClear: () => void;
   engine: string; // search engine for queries that aren't addresses
   onGo: (text: string) => void;
+  bookmarks: Bookmark[];
+  bookmarked: boolean; // is the current page bookmarked
+  onToggleBookmark: () => void;
+  onRemoveBookmark: (url: string) => void;
+  onFind: () => void;
+  onNewTab: () => void;
 };
 
+type Entry = { url: string; title: string; kind: 'visit' | 'bookmark' };
+
 /** Where you've been, filtered by what you're typing. Tap to go. */
-export function HistorySection({ t, items, query, current, maxHeight, onPick, onClear, engine, onGo }: Props) {
-  const shown = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    // While the bar still shows the current page, list everything; once you type, filter.
-    if (!q || q === current.toLowerCase()) return items;
-    return items.filter((v) => v.url.toLowerCase().includes(q) || v.title.toLowerCase().includes(q));
-  }, [items, query, current]);
+export function HistorySection(props: Props) {
+  const { t, items, query, current, maxHeight, onPick, onClear, engine, onGo, bookmarks } = props;
+  const [list, setList] = useState<'recent' | 'bookmarks'>('recent');
+  const q = query.trim().toLowerCase();
+  const typing = !!q && q !== current.toLowerCase();
+
+  // While the bar still shows the current page, show the chosen list; once you type,
+  // search bookmarks and history together (bookmarks first).
+  const shown = useMemo<Entry[]>(() => {
+    const visits: Entry[] = items.map((v) => ({ url: v.url, title: v.title, kind: 'visit' }));
+    const marks: Entry[] = bookmarks.map((b) => ({ url: b.url, title: b.title, kind: 'bookmark' }));
+    if (!typing) return list === 'recent' ? visits : marks;
+    const match = (e: Entry) => e.url.toLowerCase().includes(q) || e.title.toLowerCase().includes(q);
+    const hits = marks.filter(match);
+    const seen = new Set(hits.map((e) => e.url));
+    return [...hits, ...visits.filter((e) => match(e) && !seen.has(e.url))];
+  }, [items, bookmarks, typing, q, list]);
 
   // What Enter will do with the typed text: open it, or search for it.
   const typed = query.trim() && query.trim() !== current ? addressTarget(query, engine) : null;
@@ -52,27 +71,64 @@ export function HistorySection({ t, items, query, current, maxHeight, onPick, on
           </Pressable>
         </View>
       )}
-      <SectionHeader t={t} title="History" action={items.length ? { label: 'Clear', onPress: onClear } : undefined} />
+      {!typing && (
+        <View style={styles.chips}>
+          <Chip
+            t={t}
+            icon={props.bookmarked ? 'star' : 'star-outline'}
+            label={props.bookmarked ? 'Bookmarked' : 'Bookmark'}
+            active={props.bookmarked}
+            onPress={props.onToggleBookmark}
+          />
+          <Chip t={t} icon="search-outline" label="Find in page" onPress={props.onFind} />
+          <Chip t={t} icon="add" label="New tab" onPress={props.onNewTab} />
+        </View>
+      )}
+      {typing ? (
+        <SectionHeader t={t} title="Matches" />
+      ) : (
+        <View style={styles.listTabs}>
+          <ListTab t={t} label="Recent" active={list === 'recent'} onPress={() => setList('recent')} />
+          <ListTab t={t} label="Bookmarks" active={list === 'bookmarks'} onPress={() => setList('bookmarks')} />
+          <View style={styles.flex} />
+          {list === 'recent' && items.length > 0 && (
+            <Pressable onPress={onClear} hitSlop={10} android_ripple={{ color: t.ripple, borderless: true }}>
+              <Text style={[styles.clear, { color: t.accent }]}>Clear</Text>
+            </Pressable>
+          )}
+        </View>
+      )}
       {shown.length === 0 ? (
         <Text style={[styles.empty, { color: t.muted }]}>
-          {items.length ? 'No matches. Press enter to go there.' : 'Capsules you visit will show up here.'}
+          {typing
+            ? 'No matches. Press enter to go there.'
+            : list === 'recent'
+              ? 'Capsules you visit will show up here.'
+              : 'Bookmark a page with the star above.'}
         </Text>
       ) : (
-        // Four items in view at a time; the rest scroll.
-        <ScrollView
+        // Four rows in view at a time; the rest scroll. Virtualized with fixed row heights,
+        // so opening History renders only what's visible (no stutter while the peel grows).
+        <FlatList
+          data={shown.slice(0, 200)}
+          keyExtractor={(v) => v.kind + v.url}
           keyboardShouldPersistTaps="handled"
           nestedScrollEnabled
           persistentScrollbar
           showsVerticalScrollIndicator
+          initialNumToRender={6}
+          maxToRenderPerBatch={8}
+          windowSize={5}
+          getItemLayout={(_, index) => ({ length: ITEM_HEIGHT, offset: ITEM_HEIGHT * index, index })}
           style={{ height: Math.min(shown.length, VISIBLE) * ITEM_HEIGHT + 8 }}
           contentContainerStyle={styles.list}
-        >
-          {shown.slice(0, 100).map((v) => {
+          renderItem={({ item: v }) => {
+            const bookmark = v.kind === 'bookmark';
             const { host, path } = displayUrl(v.url);
             return (
-              <View key={v.url} style={styles.itemClip}>
+              <View style={styles.itemClip}>
                 <Pressable onPress={() => onPick(v.url)} android_ripple={{ color: t.ripple }} style={styles.item}>
-                  <Ionicons name="time-outline" size={20} color={t.muted} />
+                  <Ionicons name={bookmark ? 'star' : 'time-outline'} size={20} color={bookmark ? t.accent : t.muted} />
                   <View style={styles.itemText}>
                     <Text numberOfLines={1} style={[styles.itemTitle, { color: t.fg }]}>
                       {v.title || host}
@@ -83,12 +139,65 @@ export function HistorySection({ t, items, query, current, maxHeight, onPick, on
                     </Text>
                   </View>
                 </Pressable>
+                {bookmark && !typing && (
+                  <Pressable
+                    onPress={() => props.onRemoveBookmark(v.url)}
+                    hitSlop={8}
+                    android_ripple={{ color: t.ripple, borderless: true, radius: 18 }}
+                    accessibilityLabel={`Remove bookmark ${v.title || host}`}
+                    style={styles.remove}
+                  >
+                    <Ionicons name="close" size={18} color={t.muted} />
+                  </Pressable>
+                )}
               </View>
             );
-          })}
-        </ScrollView>
+          }}
+        />
       )}
     </View>
+  );
+}
+
+function Chip({
+  t,
+  icon,
+  label,
+  active,
+  onPress,
+}: {
+  t: Theme;
+  icon: keyof typeof Ionicons.glyphMap;
+  label: string;
+  active?: boolean;
+  onPress: () => void;
+}) {
+  return (
+    <View style={[styles.chipClip, { borderColor: active ? 'transparent' : t.outline }]}>
+      <Pressable
+        onPress={onPress}
+        android_ripple={{ color: t.ripple }}
+        accessibilityRole="button"
+        style={[styles.chip, active && { backgroundColor: t.accentSoft }]}
+      >
+        <Ionicons name={icon} size={16} color={active ? t.onAccentSoft : t.accent} />
+        <Text style={[styles.chipLabel, { color: active ? t.onAccentSoft : t.fg }]}>{label}</Text>
+      </Pressable>
+    </View>
+  );
+}
+
+function ListTab({ t, label, active, onPress }: { t: Theme; label: string; active: boolean; onPress: () => void }) {
+  return (
+    <Pressable
+      onPress={onPress}
+      accessibilityRole="tab"
+      accessibilityState={{ selected: active }}
+      style={styles.listTab}
+    >
+      <Text style={[styles.listTabLabel, { color: active ? t.accent : t.muted }]}>{label}</Text>
+      <View style={[styles.listTabBar, { backgroundColor: active ? t.accent : 'transparent' }]} />
+    </Pressable>
   );
 }
 
@@ -99,8 +208,19 @@ const styles = StyleSheet.create({
   goClip: { marginHorizontal: 8, marginTop: 4, borderRadius: 16, overflow: 'hidden' },
   go: { flexDirection: 'row', alignItems: 'center', gap: 16, paddingHorizontal: 12, height: 56 },
   list: { paddingHorizontal: 8, paddingBottom: 8 },
-  itemClip: { borderRadius: 16, overflow: 'hidden' },
-  item: { flexDirection: 'row', alignItems: 'center', gap: 16, paddingHorizontal: 12, height: ITEM_HEIGHT },
+  itemClip: { flexDirection: 'row', alignItems: 'center', borderRadius: 16, overflow: 'hidden' },
+  remove: { width: 36, height: 36, alignItems: 'center', justifyContent: 'center', marginRight: 6 },
+  chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, paddingHorizontal: 16, paddingTop: 10, paddingBottom: 2 },
+  chipClip: { borderRadius: 8, borderWidth: 1, overflow: 'hidden' },
+  chip: { flexDirection: 'row', alignItems: 'center', gap: 6, height: 32, paddingHorizontal: 12 },
+  chipLabel: { fontSize: 14, fontWeight: '500' },
+  listTabs: { flexDirection: 'row', alignItems: 'center', gap: 18, paddingHorizontal: 20, paddingTop: 8 },
+  listTab: { paddingTop: 6, alignItems: 'center' },
+  listTabLabel: { fontSize: 14, fontWeight: '500' },
+  listTabBar: { height: 3, width: '100%', borderRadius: 2, marginTop: 6 },
+  clear: { fontSize: 14, fontWeight: '500' },
+  flex: { flex: 1 },
+  item: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 16, paddingHorizontal: 12, height: ITEM_HEIGHT },
   itemText: { flex: 1 },
   itemTitle: { fontSize: 16 },
   itemUrl: { fontSize: 13, marginTop: 2 },

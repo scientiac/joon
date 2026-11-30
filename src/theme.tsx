@@ -139,8 +139,13 @@ type Ctx = {
   theme: Theme;
   /** Apply a settings change that affects colours, cross-fading instead of repainting in place. */
   changeAppearance: (patch: Partial<Pick<Settings, 'theme' | 'dynamicColor' | 'siteColors'>>) => void;
-  /** Show the page at `url`: runs `apply`, cross-fading when site colours change the palette. */
-  enterSite: (url: string, apply: () => void) => void;
+  /**
+   * Show the page at `url`: runs `apply`, cross-fading when site colours change the
+   * palette. `instant` skips the crossfade (tab slides carry their own transition).
+   */
+  enterSite: (url: string, apply: () => void, instant?: boolean) => void;
+  /** The colours a page at `url` will get (site colours, or the current theme). */
+  previewColors: (url: string) => Pick<Theme, 'bg' | 'fg' | 'muted' | 'accent' | 'onAccent' | 'primaryContainer' | 'onPrimaryContainer'>;
   /** Temporarily paint the system bars another colour (e.g. black behind the image viewer). */
   setBarOverride: (color: string | null) => void;
 };
@@ -275,7 +280,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   );
 
   const enterSite = useCallback(
-    (url: string, apply: () => void) => {
+    (url: string, apply: () => void, instant?: boolean) => {
       const previous = siteRef.current;
       siteRef.current = url;
       const commit = () => {
@@ -283,7 +288,8 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
         setSiteUrl(url);
       };
       // Same hues (or site colours off): nothing to blend, show it straight away.
-      const recolour = siteColorsRef.current && previous !== null && siteHues(previous).key !== siteHues(url).key;
+      const recolour =
+        !instant && siteColorsRef.current && previous !== null && siteHues(previous).key !== siteHues(url).key;
       if (recolour) crossfade(commit);
       else commit();
     },
@@ -291,9 +297,14 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   );
 
   const coverStyle = useAnimatedStyle(() => ({ opacity: cover.get() }));
+  const previewColors = useCallback(
+    (url: string) => (settings.siteColors ? siteRoles(siteHues(url), theme.dark) : theme),
+    [settings.siteColors, theme],
+  );
+
   const value = useMemo(
-    () => ({ theme, changeAppearance, enterSite, setBarOverride }),
-    [theme, changeAppearance, enterSite],
+    () => ({ theme, changeAppearance, enterSite, setBarOverride, previewColors }),
+    [theme, changeAppearance, enterSite, previewColors],
   );
 
   // System bars: solid strips in the page colour, drawn above the crossfade snapshot
@@ -362,6 +373,12 @@ export function useTheme(): Theme {
   const ctx = useContext(ThemeContext);
   if (!ctx) throw new Error('useTheme outside ThemeProvider');
   return ctx.theme;
+}
+
+export function usePreviewColors() {
+  const ctx = useContext(ThemeContext);
+  if (!ctx) throw new Error('usePreviewColors outside ThemeProvider');
+  return ctx.previewColors;
 }
 
 export function useEnterSite() {

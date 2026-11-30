@@ -5,8 +5,9 @@
 # Signing uses four repository secrets (Settings → Secrets and variables → Actions):
 #   ANDROID_KEYSTORE_BASE64   base64 of the release .jks
 #   ANDROID_KEYSTORE_PASSWORD
-#   ANDROID_KEY_ALIAS
 #   ANDROID_KEY_PASSWORD
+# (The key alias isn't secret and is set below; as a secret, GitHub would mask the
+#  word "joon" everywhere in the logs.)
 # Without them (e.g. pull requests from forks) the APK is signed with the debug key.
 name: Android build
 
@@ -70,7 +71,7 @@ jobs:
         env:
           JOON_KEYSTORE_PATH: ${{ steps.keystore.outputs.path }}
           JOON_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          JOON_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          JOON_KEY_ALIAS: joon
           JOON_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: ./gradlew assembleRelease --no-daemon -PreactNativeArchitectures=arm64-v8a
 
@@ -78,7 +79,9 @@ jobs:
         run: |
           APK=android/app/build/outputs/apk/release/app-release.apk
           APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
-          "$APKSIGNER" verify --print-certs "$APK" | grep -E "Signer #1 certificate (DN|SHA-256)"
+          echo "Using $APKSIGNER"
+          # Fails the step only if the signature doesn't verify; prints who signed it.
+          "$APKSIGNER" verify --verbose --print-certs "$APK"
           VERSION=$(node -p "require('./app.json').expo.version")
           mv "$APK" "joon-${VERSION}-${VERSION_CODE}.apk"
 

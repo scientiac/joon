@@ -1,6 +1,7 @@
 import Constants from 'expo-constants';
 import GeminiSocket, { type RawResponse } from '../modules/gemini-socket';
 import { log } from './log';
+import { verifyCert } from './tofu';
 import { hostPort, resolve } from './url';
 
 export type GeminiResponse = {
@@ -133,7 +134,17 @@ export async function fetchGemini(
     if (!current.startsWith('gemini://')) throw new Error(`Unsupported scheme: ${current}`);
     const identity = await identityFor(current);
     log.info(`GET ${current}${identity ? ' (with identity)' : ''}`);
-    const { header, body, bodyBase64 } = await rawRequest(current, identity);
+    const { header, body, bodyBase64, certFingerprint, certExpires } = await rawRequest(current, identity);
+    // Trust on first use: throws CertChanged if the capsule's certificate changed unexpectedly.
+    if (certFingerprint) {
+      const { host, port } = hostPort(current);
+      await verifyCert(
+        port === 1965 ? host : `${host}:${port}`,
+        certFingerprint.toUpperCase(),
+        certExpires ?? null,
+        current,
+      );
+    }
     log.info(`<- ${header}`);
     const m = /^(\d{2})\s?(.*)$/.exec(header);
     if (!m) throw new Error(`Malformed header: ${header}`);

@@ -1,7 +1,13 @@
 import { NativeModule, requireOptionalNativeModule } from 'expo';
 
 /** Text bodies arrive decoded in `body`; anything else as base64 in `bodyBase64`. */
-export type RawResponse = { header: string; body: string; bodyBase64?: string | null };
+export type RawResponse = {
+  header: string;
+  body: string;
+  bodyBase64?: string | null;
+  certFingerprint?: string | null; // server certificate SHA-256, colon hex (uppercase)
+  certExpires?: number | null; // ms since epoch
+};
 
 declare class GeminiSocketModule extends NativeModule<{}> {
   request(
