@@ -77,6 +77,8 @@ src/components/Navigator.tsx The navigator: circle ⇄ pill ⇄ sections, toast 
 src/components/GemView.tsx   Page renderer (FlatList of lines), links, find highlights, welcome
 src/components/media.tsx     Image/audio cards, audio player, full-screen image viewer
 src/components/LinkMenu.tsx  Long-press menu (opens at the finger)
+src/components/SelectView.tsx Select-text mode: the page as one selectable text
+src/components/Toast.tsx     Error toast content (expandable, never auto-dismissed)
 src/components/m3.tsx        Material 3 bits: Button, Segmented, SwitchRow/M3Switch, Card, RETAIN
 src/components/sections/     One file per navigator section (History, Settings, Identities,
                              Tabs, Find, Input, Trust) + SectionHeader
@@ -102,7 +104,7 @@ collapsed            open (row)                          open + section
 - **Collapsed:** a 56 dp circle, bottom right (12 dp margin), compass icon (a spinner while loading). It tucks away when scrolling down and returns when scrolling up, or at the top or bottom of the page, **only while collapsed**.
 - **Open:** the same circle stretches left into a pill. The row is identities · address · settings. The compass turns into the gear in place. The address pill holds the host (medium weight) and path (muted). It also holds forward (only when possible), the tab count, and home (only when not already home).
 - **Sections** grow upward out of the pill. The row moves up and never disappears. The active control is highlighted (secondary container colour). One section at a time: history (tapping the address), settings, identities, tabs, find, input request, certificate warning.
-- **Toasts** for problems Joon can't fix grow out of the circle on their own layer, so they stay visible when the navigator is tucked away. One line plus optional Retry, gone after 5 s.
+- **Toasts** for problems Joon can't fix grow out of the circle on their own layer (`Toast.tsx`), so they stay visible when the navigator is tucked away. One line plus optional Retry and ✕. Tapping expands upward to the full, selectable error with Copy, Retry and Dismiss. **Errors never disappear by themselves**; `kind: 'info'` toasts (passing notes, like entering text selection) fade after `INFO_MS`.
 - **No scrims, no dimming.** The open navigator floats above the page by **shadow/elevation only**. Tapping outside closes it through an invisible catcher.
 - **Back:** closes the link menu, then the image viewer, then the navigator. It goes back a page **only when everything is closed**, never in the same press.
 
@@ -124,7 +126,7 @@ Joon's motion is Reanimated 4 on the UI thread. **Read §5 before adding any ani
 - **Collapse before acting.** Anything that changes the page (links, address bar, forward, home, history, answers, retries, tab switches) first closes the navigator and waits for the fold to finish: `collapseThen()` in `App.tsx`. The wait is `COLLAPSE_MS`, plus `PHASE_MS` when a section was open.
 - **Double-buffered page swaps.** A new page is built underneath while the old page stays on top, untouched and at its scroll position. The old one is removed only after the new one reports `onReady` (drawn at its final scroll position, plus two frames). Never mount a page that starts transparent or blank. That was the flashing.
 - **Tabs are a horizontal strip.** The current page sits between the real neighbouring pages (`Neighbour` in `App.tsx`), in their own colours and at their own scroll positions. Rules:
-  - A finger drag moves the strip directly. Release uses velocity projection, completing past about 35 % or on a flick, otherwise springing back. Past the last tab a real new tab waits.
+  - A finger drag moves the strip directly (never from the screen-edge back-gesture zones, `BACK_EDGE`, or after a hold, which is text selection). Release uses velocity projection, completing past about 35 % or on a flick, otherwise springing back. Past the last tab a real new tab waits.
   - Picking from the tab list folds the navigator, then slides.
   - The incoming panel is **pinned** (`jump`) and **keyed by tab** until the hand-off settles. A visible panel must never re-render as a different tab.
   - Incoming pages are **preloaded** before a slide starts. The switch reuses the exact page the panel showed, with no fade (`noFade`).
@@ -142,11 +144,12 @@ Joon's motion is Reanimated 4 on the UI thread. **Read §5 before adding any ani
 - **Three colour sources:**
   - Material You on Android 12+ via `PlatformColor('@android:color/system_…')`.
   - The Material 3 baseline palette.
-  - **Site colours** (Lagrange's algorithm in `siteColors.ts`: CRC-32 of the `~user` or host seed, 12 curated hues, alt hue and shift bits), rendered as Material tonal palettes. The port is verified identical to Lagrange's C code; don't "simplify" it.
+  - **Site colours** (Lagrange's algorithm in `siteColors.ts`: CRC-32 of the `~user` or host seed, 12 curated hues, alt hue and shift bits), rendered as Material tonal palettes. The port is verified identical to Lagrange's C code; don't "simplify" it. Like Lagrange's *palette seed*, a site's seed can be customised per site root (Identities → Colour seed; `siteSeeds` in `theme.tsx`, stored under `joon.site-seeds.v1`).
 - **PlatformColor values aren't JS colours.** Don't interpolate, alpha-blend or `transition` them. Animate a pre-coloured layer's opacity instead (see `Highlight`, `SwitchVisual`). Colour transitions are allowed only between two hex values (site colours), as the system bar fills do.
 - **System bars are seamless.** Solid strips in the page colour sit behind the status and navigation bars, drawn above the crossfade snapshot. Content never scrolls under the clock. Bar icon style follows the app theme, not the phone's.
 - **Type:** Material 3 scale. Headings 28/22/16 with level 3 in `accent`; body 16/24. Preformatted text uses **JetBrains Mono** (`fonts.ts`) with tight line height for ASCII art, horizontally scrollable, ANSI colours rendered. Respect the user's text-size setting (`t.scale`).
-- **Links:** label in `accent`, medium weight. Icon by kind: same capsule, other capsule (with its host), Gopher item type, Finger, web, mail. Dimmed once visited. Images and audio are **cards** with inline preview or player, not links.
+- **Links:** label in `accent`, medium weight. Icon by kind: same capsule, other capsule (with its host), web, mail; a pointing finger for Finger; for Gopher, a hole (`tunnel-outline`) for menus (gopherholes) and the item's own kind otherwise. Dimmed once visited. Images and audio are **cards** with inline preview or player, not links.
+- **Copying text: select mode.** The page renders each line as its own text view (fast, virtualized), and Android can't select across text views. So long-pressing page text (or the navigator's **Select text**) cross-fades to `SelectView`: the whole page as one selectable native text, at the same scroll position, where selection runs across everything (links show only their label, as written). It looks like a mode: the page sits on the `chrome` surface (bars follow), an info toast says so on entry, and the navigator circle shows a checkmark (Done); back also exits. Tab swipes are off while selecting. Don't make page lines `selectable` again: it only ever selects one line.
 - **Shape:** circles and pills for navigator controls (radius = half height), 16–24 dp radii for cards and menus, 12 dp for small surfaces.
 - **The empty page** (`about:welcome`): the moon, "Joon", "Explore the smolweb." It always opens with the navigator row expanded and nothing focused.
 - **Branding:** the moon icon (`assets/`, sources in `assets/source/`). Splash backgrounds are `#999999` (light) and `#1a1a1a` (dark), the exact colours baked into the splash images. The splash holds until the first page is drawn, then cross-fades.

@@ -24,6 +24,7 @@ type Props = {
   onToggleBookmark: () => void;
   onRemoveBookmark: (url: string) => void;
   onFind: () => void;
+  onSelectText: () => void;
   onNewTab: () => void;
 };
 
@@ -83,6 +84,7 @@ export function HistorySection(props: Props) {
             onPress={props.onToggleBookmark}
           />
           <Chip t={t} icon="search-outline" label="Find in page" onPress={props.onFind} />
+          <Chip t={t} icon="text-outline" label="Select text" onPress={props.onSelectText} />
           <Chip t={t} icon="add" label="New tab" onPress={props.onNewTab} />
         </View>
       )}
