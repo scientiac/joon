@@ -179,9 +179,10 @@ export const Navigator = memo(function Navigator(p: Props) {
 
   // Entering the address = editing it. The field is mounted fresh each time
   // (autoFocus), which also avoids Android not repainting a field that was hidden.
+  const internal = p.url.startsWith('about:'); // the welcome / new-tab page
   useEffect(() => {
-    if (editing) setText(p.url);
-  }, [editing, p.url]);
+    if (editing) setText(internal ? '' : p.url);
+  }, [editing, p.url, internal]);
 
   // Start the springs on the UI thread the instant a finger lands, instead of
   // waiting for React to re-render first; the effects above then agree.
@@ -307,15 +308,21 @@ export const Navigator = memo(function Navigator(p: Props) {
                       style={styles.display}
                       disabled={!open}
                       onPress={() => {
-                        setText(p.url);
+                        setText(internal ? '' : p.url);
                         p.onSection('history');
                       }}
                       accessibilityRole="button"
                       accessibilityLabel={`Address ${p.url}. Edit`}
                     >
                       <Text numberOfLines={1} style={styles.displayText}>
-                        <Text style={{ color: t.fg, fontWeight: '500' }}>{host}</Text>
-                        <Text style={{ color: t.muted }}>{path}</Text>
+                        {internal ? (
+                          <Text style={{ color: t.muted }}>Search or enter address</Text>
+                        ) : (
+                          <>
+                            <Text style={{ color: t.fg, fontWeight: '500' }}>{host}</Text>
+                            <Text style={{ color: t.muted }}>{path}</Text>
+                          </>
+                        )}
                       </Text>
                       {p.loading && <ActivityIndicator size="small" color={t.accent} />}
                     </Pressable>

@@ -53,7 +53,7 @@ import { SettingsProvider, useSettings } from './src/settings';
 import { ThemeProvider, useEnterSite, usePreviewColors, useTheme } from './src/theme';
 import { dataUri, mediaKindOf } from './src/media';
 import { ago, getCached, putCached } from './src/pageCache';
-import { displayUrl, fileName, withoutQuery } from './src/url';
+import { displayUrl, fileName, isInternal, WELCOME_URL, withoutQuery } from './src/url';
 
 const EASE_OUT = Easing.bezier(0.23, 1, 0.32, 1);
 const EASE_PAGE = Easing.bezier(0.32, 0.72, 0, 1); // page-turn: quick start, long gentle settle
@@ -136,11 +136,12 @@ function Gate() {
   const [fontsLoaded, fontError] = useFonts(fontAssets);
   const t = useTheme();
   if (!loaded || (!fontsLoaded && !fontError)) return <View style={{ flex: 1, backgroundColor: t.bg }} />;
-  return <Browser home={settings.home} />;
+  return <Browser home={settings.home || WELCOME_URL} />;
 }
 
 function linesFor(page: Page | null): Line[] {
   if (!page) return [];
+  if (isInternal(page.url)) return [{ kind: 'welcome' }];
   if (page.cached) {
     const { cached, ...rest } = page;
     const note = `${cached.offline ? 'Offline copy' : 'Saved copy'} · ${ago(cached.at)} · pull to refresh`;
@@ -290,6 +291,15 @@ function Browser({ home }: { home: string }) {
   const load = useCallback(
     async (url: string, mode: LoadMode = 'push', instant?: boolean) => {
       const id = ++reqId.current;
+      if (isInternal(url)) {
+        // Built-in pages (the welcome page) render locally: no request.
+        setLoadingUrl(null);
+        setInput(null);
+        setCertRequest(null);
+        const res: GeminiResponse = { url, status: 20, meta: 'text/x-joon', body: '' };
+        show({ id, url, state: 'done', res }, mode, instant);
+        return;
+      }
       setLoadingUrl(url);
       setInput(null);
       setCertRequest(null);
@@ -488,8 +498,8 @@ function Browser({ home }: { home: string }) {
 
   const goHome = useCallback(() => {
     close();
-    load(settings.home);
-  }, [close, load, settings.home]);
+    load(home);
+  }, [close, load, home]);
 
   /** History opens the saved copy instantly when there is one (pull to refresh for a fresh one). */
   const openFromHistory = useCallback(
@@ -556,6 +566,7 @@ function Browser({ home }: { home: string }) {
   const lines = useMemo(() => linesFor(page), [page]);
   const visited = useMemo(() => new Set(visits.map((v) => v.url)), [visits]);
   const pageTitle = useMemo(() => {
+    if (isInternal(pageUrl)) return 'New tab';
     const heading = lines.find((l) => l.kind === 'heading');
     return heading?.kind === 'heading' ? heading.text : displayUrl(pageUrl).host;
   }, [lines, pageUrl]);
@@ -680,7 +691,7 @@ function Browser({ home }: { home: string }) {
     (url?: string) => {
       const fresh: TabState = {
         id: nextTabId.current++,
-        url: url ?? settings.home,
+        url: url ?? home,
         title: '',
         page: null,
         back: [],
@@ -689,7 +700,7 @@ function Browser({ home }: { home: string }) {
       };
       activate(fresh, [...snapshotTabs(), fresh]);
     },
-    [snapshotTabs, activate, settings.home],
+    [snapshotTabs, activate, home],
   );
 
   const commitClose = useCallback(
@@ -700,7 +711,7 @@ function Browser({ home }: { home: string }) {
       if (!rest.length) {
         const fresh: TabState = {
           id: nextTabId.current++,
-          url: settings.home,
+          url: home,
           title: '',
           page: null,
           back: [],
@@ -711,7 +722,7 @@ function Browser({ home }: { home: string }) {
       }
       activate(rest[Math.min(index, rest.length - 1)], rest);
     },
-    [activeTab, tabs, activate, settings.home],
+    [activeTab, tabs, activate, home],
   );
 
   // --- Tab transitions: the page strip (current page with a neighbour panel on each
@@ -776,19 +787,18 @@ function Browser({ home }: { home: string }) {
     [tabs, activeTab, tabIndex, tabInfos, slide, commitSelect, close],
   );
   const newTab = useCallback(
-    (url?: string) =>
-      slide(1, { id: -1, url: url ?? settings.home, title: url ? '' : 'New tab' }, () => commitNew(url)),
-    [slide, commitNew, settings.home],
+    (url?: string) => slide(1, { id: -1, url: url ?? home, title: url ? '' : 'New tab' }, () => commitNew(url)),
+    [slide, commitNew, home],
   );
   const closeTab = useCallback(
     (id: number) => {
       if (id !== activeTab) return commitClose(id);
       const rest = tabInfos.filter((tab) => tab.id !== id);
-      if (!rest.length) return slide(1, { id: -1, url: settings.home, title: 'New tab' }, () => commitClose(id));
+      if (!rest.length) return slide(1, { id: -1, url: home, title: 'New tab' }, () => commitClose(id));
       const next = rest[Math.min(tabIndex, rest.length - 1)];
       slide(tabIndex < rest.length ? 1 : -1, next, () => commitClose(id));
     },
-    [activeTab, tabInfos, tabIndex, slide, commitClose, settings.home],
+    [activeTab, tabInfos, tabIndex, slide, commitClose, home],
   );
 
   // Swipe between tabs. Follows the finger; a short or slow drag springs back.
@@ -969,7 +979,7 @@ function Browser({ home }: { home: string }) {
         searchEngine={settings.searchEngine}
         canForward={forward.length > 0}
         onForward={goForward}
-        atHome={pageUrl === settings.home}
+        atHome={pageUrl === home}
         onHome={goHome}
         toast={toast ?? undefined}
         onToastRetry={retryToast}
