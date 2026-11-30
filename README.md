@@ -8,6 +8,12 @@
 
 Joon is a minimal, Material You client for the [Gemini protocol](https://geminiprotocol.net/). The page fills the screen. Everything else lives in one floating navigator that unfolds when you need it.
 
+
+|        |        |
+| :----: | :----: | 
+| ![1](images/home.png) | ![2](images/settings.png) | 
+| ![3](images/url.png) | ![4](images/identity.png) |
+
 - Tabs you can swipe between, history, bookmarks, and find in page
 - Identities (client certificates): create, import, export, and choose per capsule
 - Trust-on-first-use server certificates, with a warning if one changes
