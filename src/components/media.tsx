@@ -407,6 +407,11 @@ export function ImageViewer({
               source={{ uri }}
               contentFit="contain"
               transition={0}
+              // Its own decoded copy: the card underneath shows the same image, and an
+              // animated GIF shared between two views only plays (or shows) in one.
+              cachePolicy="none"
+              recyclingKey="viewer"
+              autoplay
               onLoad={(e) => {
                 const { width, height } = e.source;
                 if (!width || !height) return;

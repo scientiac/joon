@@ -26,6 +26,7 @@ export function FindSection({
       <View style={[styles.field, { backgroundColor: t.surface }]}>
         <Ionicons name="search" size={18} color={t.muted} />
         <TextInput
+          disableFullscreenUI
           value={query}
           onChangeText={onQuery}
           autoFocus

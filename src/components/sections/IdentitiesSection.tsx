@@ -2,7 +2,7 @@ import Ionicons from '@expo/vector-icons/Ionicons';
 import { useState } from 'react';
 import { Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { capsuleScope, useIdentities, type Identity } from '../../identities';
-import { exportToFile, importFromFiles } from '../../identityFiles';
+import { exportToFile, importFromFiles, pemParts } from '../../identityFiles';
 import { useSettings } from '../../settings';
 import { defaultSeed, huesForSeed, siteRoles, siteRoot } from '../../siteColors';
 import { useSiteSeeds, type Theme } from '../../theme';
@@ -59,7 +59,7 @@ export function IdentitiesSection({ t, url, request, maxHeight, onChanged }: Pro
             ? ids.items.length
               ? { label: 'Cancel', onPress: () => setCreating(false) }
               : undefined
-            : { label: 'New', onPress: () => setCreating(true) }
+            : { label: 'New', icon: 'add', onPress: () => setCreating(true) }
         }
       />
       <ScrollView keyboardShouldPersistTaps="handled" style={styles.shrink} contentContainerStyle={styles.body}>
@@ -70,6 +70,7 @@ export function IdentitiesSection({ t, url, request, maxHeight, onChanged }: Pro
             t={t}
             onImport={importFile}
             onCreate={async (name, years) => added(await ids.create(name, years))}
+            onPaste={async (cert, key, name) => added(await ids.importPem(cert, key, name))}
           />
         )}
 
@@ -126,6 +127,7 @@ function SeedRow({ t, url }: { t: Theme; url: string }) {
         <View style={[styles.swatch, { backgroundColor: preview.accent }]} />
         <View style={[styles.swatch, { backgroundColor: preview.accentSoft }]} />
         <TextInput
+          disableFullscreenUI
           value={draft}
           onChangeText={setDraft}
           onEndEditing={commit} // fires on Enter and when the field loses focus
@@ -228,12 +230,15 @@ function IdentityRow({
           style={styles.rowMain}
         >
           <View style={[styles.avatar, { backgroundColor: inUse ? t.accent : t.primaryContainer }]}>
-            <Text style={[styles.avatarText, { color: inUse ? t.onAccent : t.onPrimaryContainer }]}>
-              {initials(identity.name)}
-            </Text>
+            <Ionicons
+              name={inUse ? 'person' : 'person-outline'}
+              size={20}
+              color={inUse ? t.onAccent : t.onPrimaryContainer}
+            />
           </View>
           {renaming ? (
             <TextInput
+              disableFullscreenUI
               value={name}
               onChangeText={setName}
               autoFocus
@@ -248,7 +253,12 @@ function IdentityRow({
               <Text numberOfLines={1} style={[styles.rowTitle, { color: inUse ? t.onAccentSoft : t.fg }]}>
                 {identity.name}
               </Text>
-              {expired && <Text style={[styles.rowDetail, { color: t.error }]}>Expired</Text>}
+              <Text
+                numberOfLines={1}
+                style={[styles.rowDetail, { color: expired ? t.error : inUse ? t.onAccentSoft : t.muted }]}
+              >
+                {expired ? `Expired · ${usedOn(identity.scopes)}` : usedOn(identity.scopes)}
+              </Text>
             </View>
           )}
         </Pressable>
@@ -327,70 +337,144 @@ function SiteRow({
   );
 }
 
+/**
+ * A new identity: generated here, or an existing one imported (its PEM text entered
+ * in the fields, or PEM files).
+ */
 function CreateForm({
   t,
   onCreate,
   onImport,
+  onPaste,
 }: {
   t: Theme;
   onCreate: (name: string, years: number) => Promise<void>;
   onImport: () => void;
+  onPaste: (cert: string, key: string, name?: string) => Promise<void>;
 }) {
+  const [mode, setMode] = useState<'create' | 'paste'>('create');
   const [name, setName] = useState('');
   const [years, setYears] = useState<'1' | '5' | '20'>('5');
+  const [certText, setCertText] = useState('');
+  const [keyText, setKeyText] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const submit = async () => {
-    if (!name.trim()) return setError('Needs a name.');
+  const run = async (work: () => Promise<void>) => {
     setBusy(true);
     setError(null);
     try {
-      await onCreate(name.trim(), Number(years));
+      await work();
     } catch (e: any) {
       setError(String(e?.message ?? e));
     } finally {
       setBusy(false);
     }
   };
+  const submit = () => {
+    if (mode === 'create') {
+      if (!name.trim()) return setError('Needs a username.');
+      return run(() => onCreate(name.trim(), Number(years)));
+    }
+    // Either field may hold both blocks; read them together.
+    return run(() => {
+      const { cert, key } = pemParts(`${certText}\n${keyText}`);
+      return onPaste(cert, key, name.trim() || undefined); // no name: the certificate's own
+    });
+  };
+  const pemField = [styles.field, styles.pemField, { color: t.fg, backgroundColor: t.surface }];
 
   return (
     <View style={styles.form}>
-      <TextInput
-        value={name}
-        onChangeText={setName}
-        placeholder="Name"
-        placeholderTextColor={t.muted}
-        style={[styles.field, { color: t.fg, backgroundColor: t.surface }]}
-        onSubmitEditing={submit}
-        returnKeyType="done"
-      />
       <Segmented
         t={t}
-        value={years}
-        onChange={setYears}
+        value={mode}
+        onChange={(m) => {
+          setMode(m);
+          setError(null);
+        }}
         options={[
-          ['1', '1 year'],
-          ['5', '5 years'],
-          ['20', '20 years'],
+          ['create', 'Generate'],
+          ['paste', 'Import'],
         ]}
       />
+      <TextInput
+        disableFullscreenUI
+        value={name}
+        onChangeText={setName}
+        // The name goes into the certificate: capsules see it, many as your username.
+        placeholder="Username"
+        placeholderTextColor={t.muted}
+        style={[styles.field, { color: t.fg, backgroundColor: t.surface }]}
+        onSubmitEditing={mode === 'create' ? submit : undefined}
+        returnKeyType={mode === 'create' ? 'done' : 'next'}
+      />
+      {mode === 'create' ? (
+        <Segmented
+          t={t}
+          value={years}
+          onChange={setYears}
+          options={[
+            ['1', '1 year'],
+            ['5', '5 years'],
+            ['20', '20 years'],
+          ]}
+        />
+      ) : (
+        <>
+          <TextInput
+            disableFullscreenUI
+            value={certText}
+            onChangeText={setCertText}
+            placeholder="-----BEGIN CERTIFICATE-----"
+            placeholderTextColor={t.muted}
+            multiline
+            autoCapitalize="none"
+            autoCorrect={false}
+            spellCheck={false}
+            style={pemField}
+          />
+          <TextInput
+            disableFullscreenUI
+            value={keyText}
+            onChangeText={setKeyText}
+            placeholder="-----BEGIN PRIVATE KEY-----"
+            placeholderTextColor={t.muted}
+            multiline
+            autoCapitalize="none"
+            autoCorrect={false}
+            spellCheck={false}
+            style={pemField}
+          />
+        </>
+      )}
       {error && <Text style={[styles.error, { color: t.error }]}>{error}</Text>}
-      <View style={styles.formActions}>
-        <Button t={t} variant="text" label="Import PEM file" icon="document-outline" onPress={onImport} disabled={busy} />
-        <Button t={t} label={busy ? 'Creating…' : 'Create'} icon="add" loading={busy} onPress={submit} />
+      <View style={[styles.formActions, mode === 'create' && styles.formActionsEnd]}>
+        {mode === 'create' ? (
+          <Button t={t} label={busy ? 'Creating…' : 'Create'} icon="add" loading={busy} onPress={submit} />
+        ) : (
+          <>
+            <Button t={t} variant="text" label="Import PEM file" icon="document-outline" onPress={onImport} disabled={busy} />
+            <Button
+              t={t}
+              label={busy ? 'Adding…' : 'Add'}
+              icon="add"
+              loading={busy}
+              disabled={!certText.trim() && !keyText.trim()} // both blocks may be in one field
+              onPress={submit}
+            />
+          </>
+        )}
       </View>
     </View>
   );
 }
 
-const initials = (name: string) =>
-  name
-    .split(/\s+/)
-    .filter(Boolean)
-    .slice(0, 2)
-    .map((w) => w[0]!.toUpperCase())
-    .join('') || '?';
+/** How many capsules an identity is in use on. */
+function usedOn(scopes: string[]): string {
+  if (!scopes.length) return 'Not used yet';
+  return `Used in ${scopes.length} ${scopes.length === 1 ? 'capsule' : 'capsules'}`;
+}
 
 const styles = StyleSheet.create({
   seed: { marginTop: 10, paddingTop: 12, paddingHorizontal: 8, borderTopWidth: StyleSheet.hairlineWidth, gap: 8 },
@@ -423,7 +507,6 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
   },
   avatar: { width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center' },
-  avatarText: { fontSize: 15, fontWeight: '600' },
   rowText: { flex: 1 },
   rowTitle: { fontSize: 16, fontWeight: '500' },
   rowDetail: { fontSize: 13, marginTop: 2 },
@@ -441,7 +524,9 @@ const styles = StyleSheet.create({
   actions: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end', marginHorizontal: -8 },
   form: { gap: 10, paddingHorizontal: 8 },
   formActions: { flexDirection: 'row', justifyContent: 'space-between', gap: 8, marginTop: 2 },
+  formActionsEnd: { justifyContent: 'flex-end' }, // a lone Create sits on the right
   field: { minHeight: 48, borderRadius: 12, paddingHorizontal: 14, fontSize: 15 },
+  pemField: { maxHeight: 120, paddingVertical: 12, fontFamily: 'monospace', fontSize: 12, textAlignVertical: 'top' },
   error: { fontSize: 13, paddingHorizontal: 8 },
   flex: { flex: 1 },
 });
