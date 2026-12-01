@@ -1,11 +1,11 @@
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { useMemo, useState } from 'react';
-import { FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
+import { FlatList, Pressable, Share, StyleSheet, Text, View } from 'react-native';
 import { addressTarget } from '../../gemini';
 import type { Bookmark } from '../../bookmarks';
 import type { Visit } from '../../history';
 import type { Theme } from '../../theme';
-import { displayUrl } from '../../url';
+import { displayUrl, isInternal } from '../../url';
 import { SectionHeader } from './SectionHeader';
 import { RETAIN } from '../m3';
 
@@ -52,8 +52,21 @@ export function HistorySection(props: Props) {
   // What Enter will do with the typed text: open it, or search for it.
   const typed = query.trim() && query.trim() !== current ? addressTarget(query, engine) : null;
 
-  return (
-    <View style={{ maxHeight }}>
+  // Everything above the rows (Go, the chips, the list tabs) is the list's header, so
+  // the whole section scrolls as one when space is short (landscape, keyboard up).
+  // Its height is remembered per state, so the next open sizes the peel right at once.
+  const headerKind = typing ? 'typing' : 'browse';
+  const [headerH, setHeaderH] = useState(lastHeaderH[headerKind] ?? 0);
+  const rowsH = shown.length ? Math.min(shown.length, VISIBLE) * ITEM_HEIGHT + 8 : EMPTY_H;
+
+  const header = (
+    <View
+      onLayout={(e) => {
+        const h = e.nativeEvent.layout.height;
+        lastHeaderH[headerKind] = h;
+        setHeaderH(h);
+      }}
+    >
       {typed && (
         <View style={styles.goClip}>
           <Pressable
@@ -83,6 +96,10 @@ export function HistorySection(props: Props) {
             active={props.bookmarked}
             onPress={props.onToggleBookmark}
           />
+          {!isInternal(current) && (
+            // The system share sheet, with the page's address.
+            <Chip t={t} icon="share-outline" label="Share" onPress={() => Share.share({ message: current })} />
+          )}
           <Chip t={t} icon="search-outline" label="Find in page" onPress={props.onFind} />
           <Chip t={t} icon="text-outline" label="Select text" onPress={props.onSelectText} />
           <Chip t={t} icon="add" label="New tab" onPress={props.onNewTab} />
@@ -107,69 +124,75 @@ export function HistorySection(props: Props) {
           )}
         </View>
       )}
-      {shown.length === 0 ? (
-        <Text style={[styles.empty, { color: t.muted }]}>
-          {typing
-            ? 'No matches. Press enter to go there.'
-            : list === 'recent'
-              ? 'Capsules you visit will show up here.'
-              : 'Bookmark a page with the star above.'}
-        </Text>
-      ) : (
-        // Four rows in view at a time; the rest scroll. Virtualized with fixed row heights,
-        // so opening History renders only what's visible (no stutter while the peel grows).
-        <FlatList
-          data={shown.slice(0, 200)}
-          keyExtractor={(v) => v.kind + v.url}
-          keyboardShouldPersistTaps="handled"
-          nestedScrollEnabled
-          persistentScrollbar
-          showsVerticalScrollIndicator
-          initialNumToRender={6}
-          maxToRenderPerBatch={8}
-          windowSize={5}
-          getItemLayout={(_, index) => ({ length: ITEM_HEIGHT, offset: ITEM_HEIGHT * index, index })}
-          style={{ height: Math.min(shown.length, VISIBLE) * ITEM_HEIGHT + 8 }}
-          contentContainerStyle={styles.list}
-          renderItem={({ item: v }) => {
-            const bookmark = v.kind === 'bookmark';
-            const { host, path } = displayUrl(v.url);
-            return (
-              <View style={styles.itemClip}>
+    </View>
+  );
+
+  return (
+    <View style={{ maxHeight }}>
+      {/* Four rows in view at a time; the rest scroll. Virtualized with fixed row heights,
+          so opening History renders only what's visible (no stutter while the peel grows). */}
+      <FlatList
+        data={shown.slice(0, 200)}
+        keyExtractor={(v) => v.kind + v.url}
+        ListHeaderComponent={header}
+        ListEmptyComponent={
+          <Text style={[styles.empty, { color: t.muted }]}>
+            {typing
+              ? 'No matches. Press enter to go there.'
+              : list === 'recent'
+                ? 'Capsules you visit will show up here.'
+                : 'Bookmark a page with the star above.'}
+          </Text>
+        }
+        keyboardShouldPersistTaps="handled"
+        nestedScrollEnabled
+        persistentScrollbar
+        showsVerticalScrollIndicator
+        initialNumToRender={6}
+        maxToRenderPerBatch={8}
+        windowSize={5}
+        getItemLayout={(_, index) => ({ length: ITEM_HEIGHT, offset: headerH + ITEM_HEIGHT * index, index })}
+        // Its natural height is the header plus up to four rows; with less room it shrinks and scrolls.
+        style={{ height: headerH + rowsH, flexShrink: 1 }}
+        contentContainerStyle={styles.list}
+        renderItem={({ item: v }) => {
+          const bookmark = v.kind === 'bookmark';
+          const { host, path } = displayUrl(v.url);
+          return (
+            <View style={styles.itemClip}>
+              <Pressable
+                pressRetentionOffset={RETAIN}
+                onPress={() => onPick(v.url)}
+                android_ripple={{ color: t.ripple }}
+                style={styles.item}
+              >
+                <Ionicons name={bookmark ? 'star' : 'time-outline'} size={20} color={bookmark ? t.accent : t.muted} />
+                <View style={styles.itemText}>
+                  <Text numberOfLines={1} style={[styles.itemTitle, { color: t.fg }]}>
+                    {v.title || host}
+                  </Text>
+                  <Text numberOfLines={1} style={[styles.itemUrl, { color: t.muted }]}>
+                    {host}
+                    {path}
+                  </Text>
+                </View>
+              </Pressable>
+              {bookmark && !typing && (
                 <Pressable
                   pressRetentionOffset={RETAIN}
-                  onPress={() => onPick(v.url)}
-                  android_ripple={{ color: t.ripple }}
-                  style={styles.item}
+                  onPress={() => props.onRemoveBookmark(v.url)}
+                  hitSlop={8}
+                  android_ripple={{ color: t.ripple, borderless: true, radius: 18 }}
+                  accessibilityLabel={`Remove bookmark ${v.title || host}`}
+                  style={styles.remove}
                 >
-                  <Ionicons name={bookmark ? 'star' : 'time-outline'} size={20} color={bookmark ? t.accent : t.muted} />
-                  <View style={styles.itemText}>
-                    <Text numberOfLines={1} style={[styles.itemTitle, { color: t.fg }]}>
-                      {v.title || host}
-                    </Text>
-                    <Text numberOfLines={1} style={[styles.itemUrl, { color: t.muted }]}>
-                      {host}
-                      {path}
-                    </Text>
-                  </View>
+                  <Ionicons name="close" size={18} color={t.muted} />
                 </Pressable>
-                {bookmark && !typing && (
-                  <Pressable
-                    pressRetentionOffset={RETAIN}
-                    onPress={() => props.onRemoveBookmark(v.url)}
-                    hitSlop={8}
-                    android_ripple={{ color: t.ripple, borderless: true, radius: 18 }}
-                    accessibilityLabel={`Remove bookmark ${v.title || host}`}
-                    style={styles.remove}
-                  >
-                    <Ionicons name="close" size={18} color={t.muted} />
-                  </Pressable>
-                )}
-              </View>
-            );
-          }}
-        />
-      )}
+              )}
+            </View>
+          );
+        }}
+      />
     </View>
   );
 }
@@ -220,12 +243,14 @@ function ListTab({ t, label, active, onPress }: { t: Theme; label: string; activ
 
 const ITEM_HEIGHT = 60;
 const VISIBLE = 4;
+const EMPTY_H = 52; // the one-line empty message
+const lastHeaderH: Record<string, number> = {}; // header height per state, across opens
 
 const styles = StyleSheet.create({
   goClip: { marginHorizontal: 8, marginTop: 4, borderRadius: 16, overflow: 'hidden' },
   go: { flexDirection: 'row', alignItems: 'center', gap: 16, paddingHorizontal: 12, height: 56 },
-  list: { paddingHorizontal: 8, paddingBottom: 8 },
-  itemClip: { flexDirection: 'row', alignItems: 'center', borderRadius: 16, overflow: 'hidden' },
+  list: { paddingBottom: 8 },
+  itemClip: { flexDirection: 'row', alignItems: 'center', borderRadius: 16, overflow: 'hidden', marginHorizontal: 8 },
   remove: { width: 36, height: 36, alignItems: 'center', justifyContent: 'center', marginRight: 6 },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, paddingHorizontal: 16, paddingTop: 10, paddingBottom: 2 },
   chipClip: { borderRadius: 8, borderWidth: 1, overflow: 'hidden' },
@@ -241,5 +266,5 @@ const styles = StyleSheet.create({
   itemText: { flex: 1 },
   itemTitle: { fontSize: 16 },
   itemUrl: { fontSize: 13, marginTop: 2 },
-  empty: { paddingHorizontal: 20, paddingVertical: 16, fontSize: 14 },
+  empty: { height: EMPTY_H, paddingHorizontal: 20, paddingTop: 16, fontSize: 14 },
 });

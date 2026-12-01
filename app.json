@@ -2,8 +2,8 @@
   "expo": {
     "name": "Joon",
     "slug": "joon",
-    "version": "1.5.0",
-    "orientation": "portrait",
+    "version": "1.6.0",
+    "orientation": "default",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "automatic",
     "android": {

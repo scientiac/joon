@@ -16,7 +16,7 @@ import {
   type FlatList,
 } from 'react-native';
 import { GestureDetector, GestureHandlerRootView, usePanGesture } from 'react-native-gesture-handler';
-import { scheduleOnRN } from 'react-native-worklets';
+import { scheduleOnRN, scheduleOnUI } from 'react-native-worklets';
 import Animated, {
   cubicBezier,
   Easing,
@@ -53,7 +53,15 @@ import { useHistory } from './src/history';
 import { IdentitiesProvider, useIdentities } from './src/identities';
 import { log } from './src/log';
 import { SettingsProvider, useSettings } from './src/settings';
-import { ThemeProvider, useEnterSite, usePreviewColors, useTheme, useThemeFor } from './src/theme';
+import {
+  ThemeProvider,
+  useBarOverride,
+  useEnterSite,
+  usePreviewColors,
+  useTheme,
+  useThemeFor,
+  type Theme,
+} from './src/theme';
 import { dataUri, isDownloadable, mediaKindOf } from './src/media';
 import { ago, getCached, pinCached, putCached } from './src/pageCache';
 import { saveDownload } from './src/downloads';
@@ -62,6 +70,10 @@ import { displayUrl, fileName, isInternal, WELCOME_URL, withoutQuery } from './s
 const EASE_OUT = Easing.bezier(0.23, 1, 0.32, 1);
 const EASE_PAGE = Easing.bezier(0.32, 0.72, 0, 1); // page-turn: quick start, long gentle settle
 const COLLAPSE_MS = 260;
+const READ_MAX = 720; // dp: the widest a page's text column gets (landscape, tablets)
+const SPLIT_MIN = 680; // dp of screen width from which two tabs can sit side by side
+const GUTTER = 16; // the divider between split panes
+const SPLIT_CLOSE = 0.2; // dragged this close to an edge, a pane leaves the split
 const STREAM_OFFER_MS = 5000; // still loading after this long: offer to open it as a live stream
 const BACK_EDGE = 32; // dp: Android's back-gesture zones at each screen edge
 const HOLD_MS = 350; // a drag that starts after holding this long is text selection // let the navigator fold into the circle before the page moves
@@ -229,6 +241,9 @@ function Browser({ home }: { home: string }) {
   const [input, setInput] = useState<InputRequest | null>(null);
   const [certRequest, setCertRequest] = useState<CertRequest | null>(null);
   const [media, setMedia] = useState<Record<string, MediaState>>({});
+  // Media loaded on this page, kept when a card is put away so reopening it is instant.
+  // Cleared when the page changes.
+  const mediaCache = useRef<Record<string, MediaState>>({});
   const [viewer, setViewer] = useState<string | null>(null); // full-screen image
   const [open, setOpen] = useState(false);
   const [section, setSection] = useState<Section>('none');
@@ -251,6 +266,9 @@ function Browser({ home }: { home: string }) {
   }, [toast]);
   const reqId = useRef(0);
   const offeredFor = useRef(0); // the request the "keeps streaming" offer is about
+  const sideScroll = useRef<{ id: number; y: number } | null>(null); // split: the other pane's scroll
+  const splitOnRef = useRef(false); // split view is showing (read by activate, defined before it)
+  const canSplitRef = useRef(false); // wide enough for split view (set where the layout is known)
   const openLiveRef = useRef<(url: string) => void>(() => {});
   const streamVersion = useStreamVersion(); // live streams re-render their page as text arrives
   const neighbourPagesRef = useRef<Record<string, Page>>({});
@@ -333,6 +351,7 @@ function Browser({ home }: { home: string }) {
           setOutgoing(!instant && current && current.id !== next.id ? current : null);
           setPage(next);
           setMedia({});
+          mediaCache.current = {}; // a new page: its media start afresh
           lastY.set(next.restoreY ?? 0);
           showNav();
         },
@@ -374,7 +393,10 @@ function Browser({ home }: { home: string }) {
               title: 'This page keeps streaming',
               detail: 'It may never finish loading.',
               retry: false,
-              action: { label: 'Open live in new tab', onPress: () => openLiveRef.current(url) },
+              action: {
+                label: canSplitRef.current ? 'Open live beside' : 'Open live in new tab',
+                onPress: () => openLiveRef.current(url),
+              },
             });
           }, STREAM_OFFER_MS)
         : null;
@@ -490,9 +512,15 @@ function Browser({ home }: { home: string }) {
       const current = media[url];
       if (current?.state === 'loading') return;
       if (current) {
-        setMedia(({ [url]: _, ...rest }) => rest);
+        setMedia(({ [url]: _, ...rest }) => rest); // put away; the data stays in mediaCache
         return;
       }
+      const cached = mediaCache.current[url];
+      if (cached) return setMedia((m) => ({ ...m, [url]: cached })); // opened before on this page
+      const loaded = (state: MediaState) => {
+        mediaCache.current[url] = state;
+        setMedia((m) => ({ ...m, [url]: state }));
+      };
       setMedia((m) => ({ ...m, [url]: { state: 'loading' } }));
       try {
         // Bytes received so far drive the card's progress text (native transport only).
@@ -501,11 +529,11 @@ function Browser({ home }: { home: string }) {
         const res = await fetchAny(url, clientCertFor, onProgress);
         const mime = res.meta.toLowerCase();
         if (res.status >= 20 && res.status < 30 && res.bodyBase64 && mime.startsWith('image/')) {
-          setMedia((m) => ({ ...m, [url]: { state: 'image', uri: dataUri(res.bodyBase64!, res.meta) } }));
+          loaded({ state: 'image', uri: dataUri(res.bodyBase64!, res.meta) });
         } else if (res.status >= 20 && res.status < 30 && res.bodyBase64 && mime.startsWith('audio/')) {
-          setMedia((m) => ({ ...m, [url]: { state: 'audio', base64: res.bodyBase64!, mime: res.meta } }));
+          loaded({ state: 'audio', base64: res.bodyBase64!, mime: res.meta });
         } else if (res.status >= 20 && res.status < 30 && res.bodyBase64 && mime.startsWith('video/')) {
-          setMedia((m) => ({ ...m, [url]: { state: 'video', base64: res.bodyBase64!, mime: res.meta } }));
+          loaded({ state: 'video', base64: res.bodyBase64!, mime: res.meta });
         } else {
           setMedia(({ [url]: _, ...rest }) => rest);
           load(url); // not media after all (or a request): handle it like any link
@@ -578,7 +606,7 @@ function Browser({ home }: { home: string }) {
   /** Long-press → Download: save what's already loaded, otherwise fetch it first. */
   const download = useCallback(
     async (href: string) => {
-      const loaded = media[href];
+      const loaded = media[href] ?? mediaCache.current[href]; // shown now, or opened earlier
       if (loaded?.state === 'image') {
         const [, mime, base64] = /^data:([^;]+);base64,(.*)$/.exec(loaded.uri) ?? [];
         if (base64) return saveBytes(fileName(href), base64, mime);
@@ -616,10 +644,13 @@ function Browser({ home }: { home: string }) {
 
   /** Show an entry without touching the stacks: from memory, else the page cache, else the network. */
   const openEntry = useCallback(
-    async (entry: Entry, instant?: boolean) => {
+    async (entry: Entry, instant?: boolean, keepId?: boolean) => {
       const id = ++reqId.current;
       setLoadingUrl(null);
-      if (entry.page) return show({ ...entry.page, id, restoreY: entry.scrollY }, 'back', instant);
+      // keepId: split view's focus switch. The page is already on screen in its pane; the
+      // same id keeps that pane's view mounted (no reload, no flash).
+      if (entry.page)
+        return show({ ...entry.page, id: keepId ? entry.page.id : id, restoreY: entry.scrollY }, 'back', instant);
       const saved = await getCached(entry.url);
       if (id !== reqId.current) return;
       if (saved) {
@@ -959,7 +990,14 @@ function Browser({ home }: { home: string }) {
       // Reuse the exact page the neighbour panel was showing, so the hand-off is invisible.
       const shown = target.page ?? neighbourPagesRef.current[target.url];
       if (!shown) setPage(null); // never show the old tab's page while the new one loads
-      openEntry({ url: target.url, scrollY: target.scrollY, page: shown ?? undefined }, true);
+      // Focused from the split's other pane: carry on from where that pane was scrolled.
+      const handoff = sideScroll.current?.id === target.id ? sideScroll.current.y : null;
+      sideScroll.current = null;
+      openEntry(
+        { url: target.url, scrollY: handoff ?? target.scrollY, page: shown ?? undefined },
+        true,
+        splitOnRef.current, // split: the page stays mounted in its pane
+      );
     },
     [close, openEntry],
   );
@@ -1020,6 +1058,158 @@ function Browser({ home }: { home: string }) {
   // side) slides like turning a page. A finger drags it directly; picking a tab
   // from the list first folds the navigator into its circle, then slides.
   const { width: screenW } = useWindowDimensions();
+
+  // --- Split view (wide screens): two tabs side by side. The focused pane is the active
+  // tab (the navigator drives it); the other shows its tab, and a tap there focuses it.
+  // The divider resizes them; dragged almost to an edge, that pane leaves the split.
+  const [split, setSplit] = useState<{ left: number; right: number } | null>(null);
+  const splitRatio = useSharedValue(0.5); // the left pane's share, live while dragging
+  const gutter = useSharedValue(GUTTER); // the divider's width (folds away as a pane closes)
+  const [ratio, setRatio] = useState(0.5); // the same, committed (for layout maths in JS)
+  const canSplit = screenW >= SPLIT_MIN;
+  canSplitRef.current = canSplit;
+  // Which tab sits in each pane. A tab switched to from outside the split takes the
+  // focused pane's place: until the effect below records that, resolve it here from the
+  // previously active tab's side, so no frame shows the wrong layout.
+  const prevActive = useRef(activeTab);
+  let leftId: number | null = null;
+  let rightId: number | null = null;
+  if (split && canSplit && tabs.some((tab) => tab.id === split.left) && tabs.some((tab) => tab.id === split.right)) {
+    leftId = split.left;
+    rightId = split.right;
+    if (activeTab !== leftId && activeTab !== rightId) {
+      if (prevActive.current === leftId) leftId = activeTab;
+      else rightId = activeTab;
+    }
+  }
+  const splitOn = leftId !== null && rightId !== null && leftId !== rightId;
+  splitOnRef.current = splitOn;
+  const otherId = splitOn ? (leftId === activeTab ? rightId : leftId) : null;
+  const otherTab = otherId !== null ? tabs.find((tab) => tab.id === otherId) : undefined;
+
+  /** Put tab `id` beside the current one (or swap it in for the tab already there). */
+  const openSplit = useCallback(
+    (id: number) => {
+      if (id === activeTab) return;
+      close();
+      splitRatio.set(0.5);
+      gutter.set(GUTTER);
+      setRatio(0.5);
+      setSplit({ left: activeTab, right: id });
+    },
+    [activeTab, close, splitRatio],
+  );
+  /** The tab list's split button: open beside, or (for the tab already beside) undo. */
+  const toggleSplit = useCallback(
+    (id: number) => {
+      if (id !== otherId) return openSplit(id);
+      close();
+      setSplit(null);
+    },
+    [otherId, openSplit, close],
+  );
+  /** A tap on the other pane focuses it: its tab becomes the active one, in place. */
+  const focusOther = useCallback(
+    (y: number) => {
+      if (otherId === null) return;
+      sideScroll.current = { id: otherId, y };
+      commitSelect(otherId);
+    },
+    [otherId, commitSelect],
+  );
+  /** The divider was dragged to an edge: that pane leaves the split (its tab stays open). */
+  const closePane = useCallback(
+    (side: 'left' | 'right') => {
+      if (!split) return;
+      const leaving = side === 'left' ? split.left : split.right;
+      const staying = side === 'left' ? split.right : split.left;
+      // No reset of splitRatio here: applied a frame before the pane unmounts, it sprang
+      // back into view. openSplit resets it next time.
+      setSplit(null);
+      if (activeTab === leaving) commitSelect(staying); // keeps its page mounted (keepId)
+    },
+    [split, activeTab, commitSelect],
+  );
+  // Switching to a tab outside the split (tab list, new tab…) puts it in the focused pane.
+  useEffect(() => {
+    const prev = prevActive.current;
+    prevActive.current = activeTab;
+    setSplit((sp) => {
+      if (!sp || activeTab === sp.left || activeTab === sp.right) return sp;
+      if (prev === sp.left) return { ...sp, left: activeTab };
+      if (prev === sp.right) return { ...sp, right: activeTab };
+      return null;
+    });
+  }, [activeTab]);
+  // A tab in the split was closed: the split ends.
+  useEffect(() => {
+    if (split && !(tabs.some((tab) => tab.id === split.left) && tabs.some((tab) => tab.id === split.right)))
+      setSplit(null);
+  }, [tabs, split]);
+
+  // Content padding for a pane of width `w`: clear of the screen's side insets on its
+  // outer edges, in a centred column no wider than READ_MAX.
+  const paneContent = useCallback(
+    (w: number, left: number, right: number) => {
+      const side = 20 + Math.max(0, (w - left - right - 40 - READ_MAX) / 2);
+      return {
+        paddingTop: insets.top + 12,
+        paddingBottom: insets.bottom + COLLAPSED + 40,
+        paddingLeft: left + side,
+        paddingRight: right + side,
+      };
+    },
+    [insets.top, insets.bottom],
+  );
+  const splitAvail = screenW - GUTTER;
+  // Pane padding from the committed ratio (text reflows on release, not every frame).
+  const fullContent = useMemo(
+    () => paneContent(screenW, insets.left, insets.right),
+    [paneContent, screenW, insets.left, insets.right],
+  );
+  const leftContent = useMemo(
+    () => paneContent(ratio * splitAvail, insets.left, 0),
+    [paneContent, ratio, splitAvail, insets.left],
+  );
+  const rightContent = useMemo(
+    () => paneContent((1 - ratio) * splitAvail, 0, insets.right),
+    [paneContent, ratio, splitAvail, insets.right],
+  );
+  // The left pane's width follows the divider live; the right pane takes the rest. As a
+  // pane closes, the divider folds away too, so the survivor ends at exactly full width.
+  const leftPaneStyle = useAnimatedStyle(() => ({ width: splitRatio.get() * (screenW - gutter.get()) }));
+  const gutterStyle = useAnimatedStyle(() => ({ width: gutter.get() }));
+  // The divider: drags resize, a release near an edge closes that side.
+  const dividerStart = useSharedValue(0.5);
+  const divider = usePanGesture({
+    enabled: splitOn,
+    activeOffsetX: [-4, 4],
+    hitSlop: { left: 12, right: 12 },
+    onBegin: () => {
+      'worklet';
+      dividerStart.set(splitRatio.get());
+    },
+    onUpdate: (e) => {
+      'worklet';
+      splitRatio.set(Math.min(0.97, Math.max(0.03, dividerStart.get() + e.translationX / splitAvail)));
+    },
+    onDeactivate: (e) => {
+      'worklet';
+      const landing = splitRatio.get() + (e.velocityX * 0.08) / splitAvail;
+      const spring = { duration: 300, dampingRatio: 1, overshootClamping: true };
+      if (landing < SPLIT_CLOSE) {
+        gutter.set(withSpring(0, spring));
+        splitRatio.set(withSpring(0, spring, (done) => done && scheduleOnRN(closePane, 'left')));
+      } else if (landing > 1 - SPLIT_CLOSE) {
+        gutter.set(withSpring(0, spring));
+        splitRatio.set(withSpring(1, spring, (done) => done && scheduleOnRN(closePane, 'right')));
+      } else {
+        const to = Math.min(0.75, Math.max(0.25, landing));
+        splitRatio.set(withSpring(to, spring));
+        scheduleOnRN(setRatio, to);
+      }
+    },
+  });
   const pageX = useSharedValue(0);
   const hasPrev = useSharedValue(0);
   const hasNext = useSharedValue(0);
@@ -1046,11 +1236,17 @@ function Browser({ home }: { home: string }) {
     sliding.current = false;
     // "Ready" fires right after React commits; give Android two frames to actually
     // draw the page before the strip moves, or one frame would show nothing there.
+    // Strip back at rest first, on the UI thread; only then release the pinned panel.
+    // Released in the same breath, it could re-render (as the tab after it, often the
+    // empty page) a frame before the strip moved, while still on screen: a flash.
     requestAnimationFrame(() =>
-      requestAnimationFrame(() => {
-        pageX.set(0);
-        setJump(null);
-      }),
+      requestAnimationFrame(() =>
+        scheduleOnUI(() => {
+          'worklet';
+          pageX.set(0);
+          scheduleOnRN(setJump, null);
+        }),
+      ),
     );
   }, [pageX]);
   // Page loads use Material's "fade through": the old page fades out quickly, then the
@@ -1075,7 +1271,8 @@ function Browser({ home }: { home: string }) {
   // The real neighbouring pages (for the panels beside this one): from memory, the
   // page cache, or the built-in empty page.
   const [neighbourPages, setNeighbourPages] = useState<Record<string, Page>>({});
-  const neighbourUrls = [leftPeek?.url, rightPeek?.url].filter(Boolean) as string[];
+  // (Also the tab in the other split pane, so it has its page ready.)
+  const neighbourUrls = [leftPeek?.url, rightPeek?.url, otherTab?.url].filter(Boolean) as string[];
   useEffect(() => {
     let alive = true;
     for (const url of neighbourUrls) {
@@ -1110,6 +1307,14 @@ function Browser({ home }: { home: string }) {
       const wasOpen = openRef.current;
       const hadSection = sectionRef.current !== 'none';
       close();
+      const wait = hadSection ? PHASE_MS + COLLAPSE_MS : COLLAPSE_MS; // both phases
+      if (splitOn) {
+        // Split view: no strip to slide (the pane is narrower, with nothing beside it).
+        // The switch happens in place, in the focused pane.
+        if (wasOpen) setTimeout(commit, wait);
+        else commit();
+        return;
+      }
       if (info) setJump({ info, side });
       const go = () => {
         pageX.set(
@@ -1122,12 +1327,11 @@ function Browser({ home }: { home: string }) {
           ),
         );
       };
-      if (wasOpen)
-        setTimeout(go, hadSection ? PHASE_MS + COLLAPSE_MS : COLLAPSE_MS); // both phases
+      if (wasOpen) setTimeout(go, wait);
       else go();
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [close, pageX, screenW],
+    [close, pageX, screenW, splitOn],
   );
   const finishSlide = (commit: () => void) => {
     startSettling();
@@ -1185,6 +1389,21 @@ function Browser({ home }: { home: string }) {
       const res: GeminiResponse = { url, status: 20, meta: 'text/plain', body: '' };
       const live: Page = { id: ++reqId.current, url, stream, state: 'done', res };
       if (!pageRef.current) return show(live, 'push'); // nothing here yet: stream in this tab
+      if (canSplit) {
+        // Wide screen: the stream opens beside this tab, which stays focused for posting.
+        const fresh: TabState = {
+          id: nextTabId.current++,
+          url,
+          title: displayUrl(url).host,
+          page: live,
+          back: [],
+          forward: [],
+          scrollY: 0,
+        };
+        setTabs((list_) => [...list_, fresh]);
+        openSplit(fresh.id);
+        return;
+      }
       setNeighbourPages((m) => ({ ...m, [url]: live })); // the panel that slides in is the live page
       incomingStream.current = stream; // not in any tab until the slide lands: keep it connected
       slide(1, { id: -1, url, title: displayUrl(url).host }, () => {
@@ -1192,7 +1411,7 @@ function Browser({ home }: { home: string }) {
         commitNew(url, live);
       });
     },
-    [stopLoading, clientCertFor, show, slide, commitNew],
+    [stopLoading, clientCertFor, show, slide, commitNew, canSplit, openSplit],
   );
   openLiveRef.current = openLive;
 
@@ -1203,9 +1422,7 @@ function Browser({ home }: { home: string }) {
     const showing = new Set<string>(incomingStream.current ? [incomingStream.current] : []);
     const kept = new Set<string>();
     const others = tabs.filter((tab) => tab.id !== activeTab);
-    [page, ...others.map((tab) => tab.page)].forEach(
-      (p) => p?.stream && showing.add(p.stream),
-    );
+    [page, ...others.map((tab) => tab.page)].forEach((p) => p?.stream && showing.add(p.stream));
     [...back, ...forward, ...others.flatMap((tab) => [...tab.back, ...tab.forward])].forEach(
       (e) => e.page?.stream && kept.add(e.page.stream),
     );
@@ -1255,7 +1472,8 @@ function Browser({ home }: { home: string }) {
   const touchedAt = useSharedValue(0);
   const heldFirst = useSharedValue(0);
   const pan = usePanGesture({
-    enabled: !open && !viewer && !menu && selectAt === null, // selection drags aren't tab swipes
+    // Selection drags aren't tab swipes; in split view the divider owns sideways drags.
+    enabled: !open && !viewer && !menu && selectAt === null && !splitOn,
     activeOffsetX: [-24, 24], // horizontal intent…
     failOffsetY: [-14, 14], // …while vertical movement stays page scrolling
     onBegin: (e) => {
@@ -1361,48 +1579,90 @@ function Browser({ home }: { home: string }) {
     setSection((cur) => (cur === s ? 'none' : s));
   }, []);
 
-  const contentStyle = useMemo(
-    () => ({ paddingTop: insets.top + 12, paddingBottom: insets.bottom + COLLAPSED + 40 }),
-    [insets.top, insets.bottom],
-  );
+  // The focused page's padding: the whole screen, or its pane in split view.
+  const contentStyle = !splitOn ? fullContent : leftId === activeTab ? leftContent : rightContent;
 
-  return (
-    <View style={[styles.root, { backgroundColor: t.bg }]}>
-      <GestureDetector gesture={pan}>
+  // Split view's other pane: its page, its own colours, and where it's scrolled (handed
+  // over when a tap focuses it).
+  const themeForUrl = useThemeFor();
+  const idlePage = otherTab ? (otherTab.page ?? neighbourPages[otherTab.url]) : undefined;
+  const idleTheme = useMemo(() => (otherTab ? themeForUrl(otherTab.url) : t), [otherTab, themeForUrl, t]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const idleLines = useMemo(() => linesFor(idlePage ?? null), [idlePage, idlePage?.stream && streamVersion]);
+  const idleY = useSharedValue(0);
+  useEffect(() => {
+    if (otherTab) idleY.set(otherTab.scrollY);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [otherId]);
+  const idleScroll = useAnimatedScrollHandler({
+    onScroll: (e) => {
+      idleY.set(e.contentOffset.y);
+    },
+  });
+
+  /**
+   * One pane: a tab's page. Every pane has the same structure and is keyed by its tab, so
+   * focusing one only changes props: nothing remounts, reloads or flashes. The focused
+   * pane is the live page (navigator, links, media, tab swipes when not split); the other
+   * is a quiet view of its tab where a tap focuses it.
+   */
+  const pane = (tabId: number, where: 'full' | 'left' | 'right') => {
+    const live = tabId === activeTab;
+    const shown = live ? page : idlePage;
+    const pt = live ? t : idleTheme;
+    const tab = live ? undefined : otherTab;
+    return (
+      <Animated.View
+        key={`pane-${tabId}`}
+        style={[where === 'left' ? leftPaneStyle : styles.root, styles.clip, { backgroundColor: pt.bg }]}
+        // Split: touching the other pane focuses it straight away (on touch, not on lift),
+        // so the same tap can already follow a link there, and a scroll just focuses it.
+        // onTouchStart only listens: it never takes the touch from the page.
+        onTouchStart={live ? undefined : () => focusOther(idleY.get())}
+      >
         <View style={styles.root}>
-          <Animated.View style={[styles.root, stripStyle]}>
+          <Animated.View style={[styles.root, live && stripStyle]}>
             {/* The page stays exactly as it is while the next one loads (the spinner in the
-                navigator says it's loading); then the new page fades through. */}
+                  navigator says it's loading); then the new page fades through. */}
             <View style={styles.root}>
               <Animated.View
-                key={page?.id ?? 0}
-                style={[styles.root, fadeThrough(!outgoing || page?.id === revealedId, reduced)]}
+                key={shown?.id ?? 0}
+                style={[styles.root, live && fadeThrough(!outgoing || page?.id === revealedId, reduced)]}
               >
-                <GemView
-                  ref={list}
-                  lines={lines}
-                  t={t}
-                  pageHost={pageHost}
-                  visited={visited}
-                  media={media}
-                  onMedia={toggleMedia}
-                  onView={setViewer}
-                  onLink={navigate}
-                  onLinkMenu={linkMenu}
-                  onSaveFile={saveFile}
-                  onScroll={onScroll}
-                  contentStyle={contentStyle}
-                  refreshing={refreshing}
-                  onRefresh={reload}
-                  restoreY={page?.restoreY}
-                  canRefresh={!!page && !isInternal(page.url)}
-                  find={find}
-                  onReady={onMainReady}
-                  onSelectText={enterSelect}
-                  follow={!!page?.stream}
-                />
+                {live || shown ? (
+                  <GemView
+                    ref={live ? list : undefined}
+                    lines={live ? lines : idleLines}
+                    t={pt}
+                    pageHost={live ? pageHost : displayUrl(tab?.url ?? '').host}
+                    visited={visited}
+                    media={live ? media : NO_MEDIA}
+                    onMedia={live ? toggleMedia : noop}
+                    onView={live ? setViewer : noop}
+                    onLink={live ? navigate : noop}
+                    onLinkMenu={live ? linkMenu : noop}
+                    onSaveFile={live ? saveFile : noop}
+                    onScroll={live ? onScroll : idleScroll}
+                    contentStyle={where === 'full' ? fullContent : where === 'left' ? leftContent : rightContent}
+                    refreshing={live && refreshing}
+                    onRefresh={live ? reload : noop}
+                    restoreY={live ? page?.restoreY : tab?.scrollY || undefined}
+                    canRefresh={live && !!page && !isInternal(page.url)}
+                    find={live ? find : undefined}
+                    onReady={live ? onMainReady : undefined}
+                    onSelectText={live ? enterSelect : undefined}
+                    follow={!!shown?.stream}
+                  />
+                ) : (
+                  // Not loaded yet (a restored tab with no saved copy): focusing loads it.
+                  <View style={styles.sideEmpty}>
+                    <Text numberOfLines={1} style={[styles.peekHost, { color: pt.muted }]}>
+                      {displayUrl(tab?.url ?? '').host || 'New tab'}
+                    </Text>
+                  </View>
+                )}
               </Animated.View>
-              {outgoing && (
+              {live && outgoing && (
                 <Animated.View
                   key={outgoing.id}
                   pointerEvents="none"
@@ -1430,7 +1690,7 @@ function Browser({ home }: { home: string }) {
               )}
             </View>
           </Animated.View>
-          {leftPeek && (
+          {live && leftPeek && !splitOn && (
             <Neighbour
               key={`${leftPeek.id}:${leftPeek.url}`} // a panel never turns into another tab while visible
               info={leftPeek}
@@ -1443,7 +1703,7 @@ function Browser({ home }: { home: string }) {
               contentStyle={contentStyle}
             />
           )}
-          {rightPeek && (
+          {live && rightPeek && !splitOn && (
             <Neighbour
               key={`${rightPeek.id}:${rightPeek.url}`} // a panel never turns into another tab while visible
               info={rightPeek}
@@ -1457,17 +1717,60 @@ function Browser({ home }: { home: string }) {
             />
           )}
         </View>
-      </GestureDetector>
 
-      {selectAt !== null && page && (
-        <Animated.View
-          style={StyleSheet.absoluteFill}
-          entering={reduced ? undefined : FadeIn.duration(180)}
-          exiting={reduced ? undefined : FadeOut.duration(140)}
-        >
-          <SelectView lines={lines} t={t} initialY={selectAt} contentStyle={contentStyle} />
-        </Animated.View>
-      )}
+        {live && selectAt !== null && page && (
+          <Animated.View
+            style={StyleSheet.absoluteFill}
+            entering={reduced ? undefined : FadeIn.duration(180)}
+            exiting={reduced ? undefined : FadeOut.duration(140)}
+          >
+            <SelectView lines={lines} t={t} initialY={selectAt} contentStyle={contentStyle} />
+          </Animated.View>
+        )}
+        {/* Split view: each pane paints the system bars above and below it in its own
+            colours (the shared bars are transparent then), so focus changes nothing. */}
+        {splitOn && (
+          <>
+            <View
+              pointerEvents="none"
+              style={[styles.paneBar, { top: 0, height: insets.top, backgroundColor: pt.bg }]}
+            />
+            <View
+              pointerEvents="none"
+              style={[styles.paneBar, { bottom: 0, height: insets.bottom, backgroundColor: pt.bg }]}
+            />
+          </>
+        )}
+      </Animated.View>
+    );
+  };
+
+  return (
+    <View style={[styles.root, { backgroundColor: t.bg }]}>
+      {/* The panes, keyed by tab: one, or two with the divider between (split view). The
+          tab-swipe gesture wraps them all (it's off in split), so no pane ever swaps gestures. */}
+      <GestureDetector gesture={pan}>
+        <View style={[styles.root, styles.row]}>
+          {/* Keyed arrays in both cases (never a fragment vs. a single child), so the pane
+            that stays when a split opens or closes is the same element: no remount. */}
+          {splitOn
+            ? [
+                pane(leftId!, 'left'),
+                <GestureDetector key="divider" gesture={divider}>
+                  <Animated.View
+                    style={[styles.divider, gutterStyle]} // just the pill: the pages' own colours meet behind it
+                    accessibilityRole="adjustable"
+                    accessibilityLabel="Split divider. Drag to resize; drag to an edge to close a side"
+                  >
+                    <View style={[styles.dividerHandle, { backgroundColor: t.outline }]} />
+                  </Animated.View>
+                </GestureDetector>,
+                pane(rightId!, 'right'),
+                <SplitBars key="bars" dark={t.dark} />,
+              ]
+            : [pane(activeTab, 'full')]}
+        </View>
+      </GestureDetector>
 
       <Navigator
         t={t}
@@ -1510,6 +1813,9 @@ function Browser({ home }: { home: string }) {
         activeTab={activeTab}
         onSelectTab={selectTab}
         onCloseTab={closeTab}
+        canSplit={canSplit}
+        splitId={otherId}
+        onSplitTab={toggleSplit}
         onNewTab={newTabHome}
         find={findState}
         onFindQuery={onFindQuery}
@@ -1540,6 +1846,12 @@ function Browser({ home }: { home: string }) {
 const noop = () => {};
 const NO_MEDIA = {};
 
+/** Split view: the shared system bars go transparent; each pane paints its own. */
+function SplitBars({ dark }: { dark: boolean }) {
+  useBarOverride('transparent', dark);
+  return null;
+}
+
 /**
  * The real neighbouring tab, rendered just off-screen beside the page (in its own
  * colours, at its own scroll position), so a swipe reveals exactly what you'll get.
@@ -1569,7 +1881,12 @@ const Neighbour = memo(function Neighbour({
   const streamVersion = useStreamVersion();
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const lines = useMemo(() => linesFor(page ?? null), [page, page?.stream && streamVersion]);
-  const style = useAnimatedStyle(() => ({ transform: [{ translateX: x.get() + side * width }] }));
+  // Shown only while the strip moves. At rest it waits off-screen anyway, but on rotation
+  // the screen widens before `width` updates, and for a moment it sat in view: a flash.
+  const style = useAnimatedStyle(() => ({
+    opacity: x.get() === 0 ? 0 : 1,
+    transform: [{ translateX: x.get() + side * width }],
+  }));
   if (!page) return <TabPeek info={info} side={side} x={x} width={width} />;
   return (
     <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, { backgroundColor: nt.bg }, style]}>
@@ -1603,7 +1920,12 @@ function TabPeek({ info, side, x, width }: { info: TabInfo; side: 1 | -1; x: Sha
   const c = preview(info.url);
   const empty = info.url.startsWith('about:');
   const { host, path } = empty ? { host: 'Empty page', path: '' } : displayUrl(info.url);
-  const style = useAnimatedStyle(() => ({ transform: [{ translateX: x.get() + side * width }] }));
+  // Shown only while the strip moves. At rest it waits off-screen anyway, but on rotation
+  // the screen widens before `width` updates, and for a moment it sat in view: a flash.
+  const style = useAnimatedStyle(() => ({
+    opacity: x.get() === 0 ? 0 : 1,
+    transform: [{ translateX: x.get() + side * width }],
+  }));
   return (
     <Animated.View
       pointerEvents="none"
@@ -1635,6 +1957,13 @@ function fadeThrough(revealed: boolean, reduced: boolean) {
 
 const styles = StyleSheet.create({
   root: { flex: 1 },
+  clip: { overflow: 'hidden' },
+  row: { flexDirection: 'row' },
+  paneBar: { position: 'absolute', left: 0, right: 0 },
+  // Split view
+  divider: { width: GUTTER, alignItems: 'center', justifyContent: 'center' },
+  dividerHandle: { width: 4, height: 48, borderRadius: 2 },
+  sideEmpty: { flex: 1, alignItems: 'center', justifyContent: 'center' },
   peek: { alignItems: 'center', justifyContent: 'center', paddingHorizontal: 40, gap: 10 },
   peekTitle: { fontSize: 20, fontWeight: '500', textAlign: 'center' },
   peekHost: { fontSize: 14 },

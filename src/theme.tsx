@@ -155,8 +155,12 @@ type Ctx = {
   previewColors: (
     url: string,
   ) => Pick<Theme, 'bg' | 'fg' | 'muted' | 'accent' | 'onAccent' | 'primaryContainer' | 'onPrimaryContainer'>;
-  /** Temporarily paint the system bars another colour (e.g. black behind the image viewer). */
-  setBarOverride: (bars: BarOverride | null) => void;
+  /**
+   * Temporarily paint the system bars another colour (e.g. black behind the image viewer).
+   * Overrides stack: the newest wins, and removing it (the returned function) restores
+   * the one beneath (split view's, under the viewer's).
+   */
+  pushBarOverride: (bars: BarOverride) => () => void;
 };
 
 const ThemeContext = createContext<Ctx | null>(null);
@@ -171,7 +175,14 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   const { settings, update } = useSettings();
   const [system, setSystem] = useState(Appearance.getColorScheme());
   const [siteUrl, setSiteUrl] = useState<string | null>(null);
-  const [barOverride, setBarOverride] = useState<BarOverride | null>(null);
+  const [barStack, setBarStack] = useState<{ id: number; bars: BarOverride }[]>([]);
+  const barSeq = useRef(0);
+  const pushBarOverride = useCallback((bars: BarOverride) => {
+    const id = ++barSeq.current;
+    setBarStack((stack) => [...stack, { id, bars }]);
+    return () => setBarStack((stack) => stack.filter((entry) => entry.id !== id));
+  }, []);
+  const barOverride = barStack.length ? barStack[barStack.length - 1].bars : null;
   const [siteSeeds, setSiteSeeds] = useState<Record<string, string>>({});
   useEffect(() => {
     AsyncStorage.getItem(SEEDS_KEY)
@@ -349,8 +360,8 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   );
 
   const value = useMemo(
-    () => ({ theme, changeAppearance, enterSite, setBarOverride, previewColors, themeFor, siteSeeds, setSiteSeed }),
-    [theme, changeAppearance, enterSite, previewColors, themeFor, siteSeeds, setSiteSeed],
+    () => ({ theme, changeAppearance, enterSite, pushBarOverride, previewColors, themeFor, siteSeeds, setSiteSeed }),
+    [theme, changeAppearance, enterSite, pushBarOverride, previewColors, themeFor, siteSeeds, setSiteSeed],
   );
 
   // System bars: solid strips in the page colour, drawn above the crossfade snapshot
@@ -395,6 +406,19 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
         pointerEvents="none"
         style={[styles.bar, { bottom: 0, height: insets.bottom, backgroundColor: barColor }, barFade]}
       />
+      {/* Landscape: the navigation bar (or a camera cutout) can sit on either side. */}
+      {insets.left > 0 && (
+        <Animated.View
+          pointerEvents="none"
+          style={[styles.side, { left: 0, width: insets.left, backgroundColor: barColor }, barFade]}
+        />
+      )}
+      {insets.right > 0 && (
+        <Animated.View
+          pointerEvents="none"
+          style={[styles.side, { right: 0, width: insets.right, backgroundColor: barColor }, barFade]}
+        />
+      )}
     </ThemeContext.Provider>
   );
 }
@@ -402,6 +426,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
 const BAR_EASE = cubicBezier(0.23, 1, 0.32, 1);
 const styles = StyleSheet.create({
   bar: { position: 'absolute', left: 0, right: 0 },
+  side: { position: 'absolute', top: 0, bottom: 0 },
 });
 
 /** Paint the system bars `color` while the calling component is mounted. */
@@ -411,11 +436,8 @@ export type BarOverride = { color: Color; dark: boolean };
 export function useBarOverride(color: Color, dark: boolean) {
   const ctx = useContext(ThemeContext);
   if (!ctx) throw new Error('useBarOverride outside ThemeProvider');
-  const { setBarOverride } = ctx;
-  useEffect(() => {
-    setBarOverride({ color, dark });
-    return () => setBarOverride(null);
-  }, [color, dark, setBarOverride]);
+  const { pushBarOverride } = ctx;
+  useEffect(() => pushBarOverride({ color, dark }), [color, dark, pushBarOverride]);
 }
 
 export function useTheme(): Theme {

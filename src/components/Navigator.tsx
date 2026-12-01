@@ -48,6 +48,7 @@ const ROW = 56; // control row height when open (same as the circle, so the icon
 const BTN = 44; // round buttons inside the row
 const PAD = 6;
 const MARGIN = 12;
+const MAX_W = 560; // landscape and tablets: a pill, not a bar across the whole screen
 const RADIUS = 28;
 
 // One spring for the peel's every dimension, so it moves as a single object
@@ -107,6 +108,9 @@ type Props = {
   activeTab: number;
   onSelectTab: (id: number) => void;
   onCloseTab: (id: number) => void;
+  canSplit: boolean;
+  splitId: number | null;
+  onSplitTab: (id: number) => void;
   onNewTab: () => void;
   find: { query: string; count: number; index: number };
   onFindQuery: (q: string) => void;
@@ -140,7 +144,9 @@ export const Navigator = memo(function Navigator(p: Props) {
   const input = useRef<ComponentRef<typeof TextInput>>(null);
   const [text, setText] = useState(p.url);
   const [kbHeight, setKbHeight] = useState(0);
-  const [measured, setMeasured] = useState(0);
+  // The open section's height, tagged with the section it belongs to: a height left
+  // over from another section must never be animated to (that was the jump).
+  const [measured, setMeasured] = useState<{ section: Section; height: number } | null>(null);
 
   const openV = useSharedValue(0);
   const toastV = useSharedValue(0);
@@ -149,7 +155,8 @@ export const Navigator = memo(function Navigator(p: Props) {
   const toastH = useSharedValue(TOAST_H); // follows the measured content (collapsed or expanded)
   const sectionV = useSharedValue(0); // pixel height of the section area
 
-  const W = width - MARGIN * 2;
+  // Side insets: landscape puts the camera cutout or the 3-button bar on a side.
+  const W = Math.min(MAX_W, width - insets.left - insets.right - MARGIN * 2);
   const editing = open && section === 'history';
   const active = open && section !== 'none';
 
@@ -168,13 +175,18 @@ export const Navigator = memo(function Navigator(p: Props) {
 
   // Section height: grows only once the pill is (nearly) out; shrinks first on close.
   useEffect(() => {
-    sectionTarget.current = active ? Math.min(measured, maxSection) : 0;
+    if (active && measured?.section !== section) return; // wait for this section's own size
+    sectionTarget.current = active ? Math.min(measured!.height, maxSection) : 0;
     if (active && openV.get() < 0.9) {
       sectionV.set(withDelay(PHASE_MS, withSpring(sectionTarget.current, PHASE))); // pill first
     } else {
       sectionV.set(withSpring(sectionTarget.current, active ? SPRING : PHASE));
     }
-  }, [active, measured, maxSection, sectionV, openV]);
+  }, [active, section, measured, maxSection, sectionV, openV]);
+  // Closed: forget the size, so reopening (maybe with more tabs or history) measures afresh.
+  useEffect(() => {
+    if (!active) setMeasured(null);
+  }, [active]);
 
   // Pill ↔ circle: on close, waits for an open section to fold away first.
   useEffect(() => {
@@ -321,7 +333,10 @@ export const Navigator = memo(function Navigator(p: Props) {
         />
       </Animated.View>
 
-      <Animated.View style={[styles.anchor, { bottom: p.bottom }, anchorStyle]} pointerEvents="box-none">
+      <Animated.View
+        style={[styles.anchor, { bottom: p.bottom, left: insets.left, right: insets.right }, anchorStyle]}
+        pointerEvents="box-none"
+      >
         <Animated.View style={[styles.peel, { backgroundColor: t.chrome }, peelStyle]}>
           {/* Control row: laid out at full width, anchored right, uncovered as the peel grows. */}
           <View style={[styles.row, { width: W }]}>
@@ -350,6 +365,7 @@ export const Navigator = memo(function Navigator(p: Props) {
                 />
                 {editing && (
                   <TextInput
+                    disableFullscreenUI
                     ref={input}
                     autoFocus
                     style={[styles.input, { color: t.fg }]}
@@ -439,7 +455,7 @@ export const Navigator = memo(function Navigator(p: Props) {
                 key={section}
                 entering={reduced ? undefined : FadeIn.duration(180).delay(60)}
                 exiting={reduced ? undefined : FadeOut.duration(100)}
-                onLayout={(e) => setMeasured(e.nativeEvent.layout.height)}
+                onLayout={(e) => setMeasured({ section, height: e.nativeEvent.layout.height })}
                 style={{ maxHeight: maxSection }}
               >
                 {section === 'history' && (
@@ -471,6 +487,9 @@ export const Navigator = memo(function Navigator(p: Props) {
                     maxHeight={maxSection}
                     onSelect={p.onSelectTab}
                     onClose={p.onCloseTab}
+                    canSplit={p.canSplit}
+                    splitId={p.splitId}
+                    onSplit={p.onSplitTab}
                     onNew={p.onNewTab}
                   />
                 )}
@@ -486,7 +505,13 @@ export const Navigator = memo(function Navigator(p: Props) {
                   />
                 )}
                 {section === 'trust' && p.certWarning && (
-                  <TrustSection t={t} warning={p.certWarning} onTrust={p.onTrust} onCancel={p.onClose} />
+                  <TrustSection
+                    t={t}
+                    warning={p.certWarning}
+                    maxHeight={maxSection}
+                    onTrust={p.onTrust}
+                    onCancel={p.onClose}
+                  />
                 )}
                 {section === 'input' && p.input && (
                   <InputSection t={t} request={p.input} maxHeight={maxSection} onSubmit={p.onAnswer} />
@@ -521,7 +546,10 @@ export const Navigator = memo(function Navigator(p: Props) {
 
       {/* Toast layer: separate from the navigator so it stays visible even when the
           navigator is tucked away while reading. Only the keyboard moves it. */}
-      <Animated.View style={[styles.anchor, { bottom: p.bottom }, liftStyle]} pointerEvents="box-none">
+      <Animated.View
+        style={[styles.anchor, { bottom: p.bottom, left: insets.left, right: insets.right }, liftStyle]}
+        pointerEvents="box-none"
+      >
         {/* Toast: rises out of the circle and stretches left; tap to expand the full error. */}
         <Animated.View
           pointerEvents={p.toast ? 'auto' : 'none'}
@@ -608,9 +636,7 @@ function TabCount({
       accessibilityLabel={`${count} ${count === 1 ? 'tab' : 'tabs'}`}
       style={styles.pillButton}
     >
-      <View style={[styles.tabCount, { borderColor: t.muted }]}>
-        <Text style={[styles.tabCountText, { color: t.muted }]}>{count > 99 ? ':D' : count}</Text>
-      </View>
+      <Ionicons name="copy-outline" size={18} color={t.muted} />
     </Pressable>
   );
 }
@@ -710,16 +736,6 @@ const styles = StyleSheet.create({
   },
   toastContent: { position: 'absolute', right: 0, bottom: 0 },
   flex: { flex: 1 },
-  tabCount: {
-    minWidth: 20,
-    height: 20,
-    borderRadius: 6,
-    borderWidth: 1.5,
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingHorizontal: 3,
-  },
-  tabCountText: { fontSize: 11, fontWeight: '700' },
   pillButton: { width: 36, height: 36, alignItems: 'center', justifyContent: 'center' },
   displayText: { flex: 1, fontSize: 15 },
   sectionArea: { position: 'absolute', top: ROW, right: 0 },

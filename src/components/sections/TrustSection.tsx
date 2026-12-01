@@ -1,5 +1,5 @@
 import Ionicons from '@expo/vector-icons/Ionicons';
-import { StyleSheet, Text, View } from 'react-native';
+import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import type { Theme } from '../../theme';
 import { shortFingerprint, type KnownCert } from '../../tofu';
 import { Button } from '../m3';
@@ -12,16 +12,18 @@ const date = (ms: number | null) => (ms ? new Date(ms).toLocaleDateString() : 'u
 export function TrustSection({
   t,
   warning,
+  maxHeight,
   onTrust,
   onCancel,
 }: {
   t: Theme;
   warning: CertWarning;
+  maxHeight: number;
   onTrust: () => void;
   onCancel: () => void;
 }) {
   return (
-    <View style={styles.root}>
+    <ScrollView style={{ maxHeight }} contentContainerStyle={styles.root}>
       <View style={styles.titleRow}>
         <Ionicons name="warning-outline" size={20} color={t.error} />
         <Text style={[styles.title, { color: t.fg }]}>Certificate changed</Text>
@@ -38,7 +40,7 @@ export function TrustSection({
         <Button t={t} variant="text" label="Cancel" onPress={onCancel} />
         <Button t={t} variant="tonal" label="Trust and load" icon="shield-checkmark-outline" onPress={onTrust} />
       </View>
-    </View>
+    </ScrollView>
   );
 }
 
