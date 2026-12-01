@@ -22,10 +22,18 @@ export async function importFromFiles(): Promise<{ cert: string; key: string } |
   const picked = await File.pickFileAsync({ multipleFiles: true });
   if (picked.canceled) return null;
   const text = (await Promise.all(picked.result.map((f) => f.text()))).join('\n');
+  return pemParts(text, 'Pick both files together.');
+}
+
+/**
+ * The certificate and private key blocks in some PEM text (files, or pasted by hand:
+ * both blocks in one place or apart). Throws a short, human reason when one is missing.
+ */
+export function pemParts(text: string, hint = ''): { cert: string; key: string } {
   const cert = /-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/.exec(text)?.[0];
   const key = /-----BEGIN (?:RSA )?PRIVATE KEY-----[\s\S]+?-----END (?:RSA )?PRIVATE KEY-----/.exec(text)?.[0];
-  if (!cert && !key) throw new Error('No certificate or key found in that file.');
-  if (!cert) throw new Error('Found a key but no certificate. Pick both files together.');
-  if (!key) throw new Error('Found a certificate but no private key. Pick both files together.');
+  if (!cert && !key) throw new Error('No certificate or key found.');
+  if (!cert) throw new Error(`Found a key but no certificate. ${hint}`.trim());
+  if (!key) throw new Error(`Found a certificate but no private key. ${hint}`.trim());
   return { cert, key };
 }

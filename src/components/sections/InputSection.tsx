@@ -1,6 +1,6 @@
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { useState } from 'react';
-import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { MAX_URL_BYTES, utf8Length } from '../../gemini';
 import type { Theme } from '../../theme';
 import { displayUrl, withoutQuery } from '../../url';
@@ -24,12 +24,14 @@ export function InputSection({ t, request, maxHeight, onSubmit }: Props) {
   const canSend = text.length > 0 && remaining >= 0;
 
   return (
-    <View style={[styles.root, { maxHeight }]}>
+    // Scrolls when the question and field don't fit (landscape, keyboard up).
+    <ScrollView style={{ maxHeight }} contentContainerStyle={styles.root} keyboardShouldPersistTaps="handled">
       <Text style={[styles.host, { color: t.accent }]}>{host}</Text>
       <Text style={[styles.question, { color: t.fg }]}>{request.meta || 'Enter a response'}</Text>
 
       <View style={[styles.field, { backgroundColor: t.surface }]}>
         <TextInput
+          disableFullscreenUI
           value={text}
           onChangeText={setText}
           autoFocus
@@ -61,7 +63,7 @@ export function InputSection({ t, request, maxHeight, onSubmit }: Props) {
           </View>
         </View>
       </View>
-    </View>
+    </ScrollView>
   );
 }
 

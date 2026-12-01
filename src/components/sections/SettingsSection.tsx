@@ -78,6 +78,7 @@ export function SettingsSection({ t, maxHeight }: { t: Theme; maxHeight: number 
 
         <Group t={t} label="Home capsule">
           <TextInput
+            disableFullscreenUI
             style={[styles.field, { color: t.fg, backgroundColor: t.surface }]}
             value={home}
             onChangeText={setHome}
@@ -211,6 +212,7 @@ function SearchEngines({ t }: { t: Theme }) {
       })}
       <View style={[styles.engine, styles.addRow, { borderTopColor: t.border }]}>
         <TextInput
+          disableFullscreenUI
           value={draft}
           onChangeText={setDraft}
           onSubmitEditing={add}

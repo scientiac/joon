@@ -15,10 +15,16 @@ import {
   type TextStyle,
   type ViewStyle,
 } from 'react-native';
-// Gesture Handler's ScrollView takes part in gesture arbitration: a wide preformatted
-// block scrolls sideways instead of the page swiping to another tab.
-import { ScrollView } from 'react-native-gesture-handler';
-import Animated, { cubicBezier } from 'react-native-reanimated';
+import { GestureDetector, usePanGesture } from 'react-native-gesture-handler';
+import Animated, {
+  cancelAnimation,
+  cubicBezier,
+  scrollTo,
+  useAnimatedReaction,
+  useAnimatedRef,
+  useSharedValue,
+  withDecay,
+} from 'react-native-reanimated';
 import { hasAnsi, parseAnsi } from '../ansi';
 import { MONO, MONO_BOLD } from '../fonts';
 import type { Line } from '../gemtext';
@@ -122,7 +128,9 @@ export const GemView = memo(
           maxToRenderPerBatch={16}
           updateCellsBatchingPeriod={32}
           windowSize={9}
-          removeClippedSubviews // Android: detach off-screen rows on long pages
+          // No removeClippedSubviews: on Android, rows it re-attached after scrolling sometimes
+          // ignored taps until the list laid out again (links that "didn't click"). The list
+          // already only keeps windowSize screens of rows mounted.
           // Returning to a page: jump to the saved position as soon as there's room, then reveal.
           onScrollEndDrag={follow ? trackEnd : undefined}
           onMomentumScrollEnd={follow ? trackEnd : undefined}
@@ -156,6 +164,65 @@ export const GemView = memo(
     );
   }),
 );
+
+/**
+ * Sideways scrolling for wide preformatted text, without getting in the way of the page.
+ * A native horizontal scroll view grabs any drag that's even slightly sideways, so long
+ * blocks kept stealing vertical scrolls. Here the scroll view only lays the text out
+ * (no wrapping); a pan scrolls it, and only once the finger clearly moves sideways
+ * (12 dp across before 8 dp down). Blocks that fit don't pan at all, so tab swipes
+ * still work over them. Once a block does pan, it takes the drag from the tab swipe.
+ */
+function PreScroll({ style, label, children }: { style: object; label?: string; children: React.ReactNode }) {
+  const ref = useAnimatedRef<Animated.ScrollView>();
+  const x = useSharedValue(0);
+  const start = useSharedValue(0);
+  const max = useSharedValue(0);
+  const [viewW, setViewW] = useState(0);
+  const [contentW, setContentW] = useState(0);
+  const wide = contentW > viewW + 1;
+  useEffect(() => {
+    max.set(Math.max(0, contentW - viewW));
+  }, [contentW, viewW, max]);
+  useAnimatedReaction(
+    () => x.get(),
+    (offset) => scrollTo(ref, offset, 0, false),
+  );
+  const pan = usePanGesture({
+    enabled: wide,
+    activeOffsetX: [-12, 12],
+    failOffsetY: [-8, 8],
+    onBegin: () => {
+      'worklet';
+      cancelAnimation(x); // a touch stops a glide, as native scrolling does
+      start.set(x.get());
+    },
+    onUpdate: (e) => {
+      'worklet';
+      x.set(Math.min(max.get(), Math.max(0, start.get() - e.translationX)));
+    },
+    onDeactivate: (e) => {
+      'worklet';
+      x.set(withDecay({ velocity: -e.velocityX, clamp: [0, max.get()] }));
+    },
+  });
+  return (
+    <GestureDetector gesture={pan}>
+      <Animated.ScrollView
+        ref={ref}
+        horizontal
+        scrollEnabled={false} // the pan above does the scrolling
+        showsHorizontalScrollIndicator={false}
+        onLayout={(e) => setViewW(e.nativeEvent.layout.width)}
+        onContentSizeChange={(w) => setContentW(w)}
+        style={style}
+        accessibilityLabel={label}
+      >
+        {children}
+      </Animated.ScrollView>
+    </GestureDetector>
+  );
+}
 
 // Material 3 type scale: headline/title roles for headings, bodyLarge for text.
 const HEADINGS = {
@@ -212,19 +279,14 @@ const GemLine = memo(function GemLine({ line, index, ctx }: { line: Line; index:
       return (
         <View style={styles.preWrap}>
           {!!line.alt && <Text style={[styles.alt, { color: t.muted }]}>{line.alt}</Text>}
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            style={[styles.preBox, { backgroundColor: t.surface }]}
-            accessibilityLabel={line.alt || undefined}
-          >
+          <PreScroll style={[styles.preBox, { backgroundColor: t.surface }]} label={line.alt || undefined}>
             <Text
               onLongPress={ctx.onSelectText}
               style={[styles.pre, { color: t.fg, fontSize: 13 * s, lineHeight: Math.round(13 * s * 1.3) }]}
             >
               {hasAnsi(line.text) ? <Ansi text={line.text} t={t} /> : hi(line.text)}
             </Text>
-          </ScrollView>
+          </PreScroll>
         </View>
       );
     case 'welcome':
