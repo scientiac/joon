@@ -1,9 +1,16 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { NavigationBar } from 'expo-navigation-bar';
 import { StatusBar } from 'expo-status-bar';
-import { Appearance, Platform, PlatformColor, StyleSheet } from 'react-native';
+import { Appearance, Dimensions, Platform, PlatformColor, StyleSheet } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import Animated, { cubicBezier, Easing, useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
+import Animated, {
+  cancelAnimation,
+  cubicBezier,
+  Easing,
+  useAnimatedStyle,
+  useSharedValue,
+  withTiming,
+} from 'react-native-reanimated';
 import { captureScreen } from 'react-native-view-shot';
 import { scheduleOnRN } from 'react-native-worklets';
 import { log } from './log';
@@ -205,6 +212,17 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   const cover = useSharedValue(0);
   const prefRef = useRef(settings.theme);
   prefRef.current = settings.theme;
+  const systemRef = useRef(system);
+  systemRef.current = system;
+  // Bumped with every swap underneath, so the snapshot fades away after every change,
+  // even one that leaves the theme as it was (it used to wait for the theme to change,
+  // and a no-op left the frozen snapshot on screen for good).
+  const [swaps, setSwaps] = useState(0);
+  const shotSize = useRef<{ width: number; height: number } | null>(null);
+  const sameSize = () => {
+    const now = Dimensions.get('window');
+    return !!shotSize.current && shotSize.current.width === now.width && shotSize.current.height === now.height;
+  };
 
   // Swap the colours underneath. Runs exactly once per change: when the snapshot
   // is on screen, or (if the snapshot fails or is slow) without the crossfade.
@@ -213,10 +231,13 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
       const apply = pending.current;
       if (!apply) return;
       pending.current = null;
-      if (covered) cover.set(1);
+      // A snapshot taken at another size (the screen rotated meanwhile) would show
+      // stretched: switch without it.
+      if (covered && sameSize()) cover.set(1);
       requestAnimationFrame(() => {
         fadeAfterCommit.current = true;
         apply();
+        setSwaps((n) => n + 1);
       });
     },
     [cover],
@@ -238,8 +259,13 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
         reveal(false);
       }, 400);
       try {
+        shotSize.current = Dimensions.get('window');
         const uri = await captureScreen({ format: 'jpg', quality: 0.92, result: 'tmpfile' });
         if (!pending.current) return clearTimeout(fallback); // fallback already applied it
+        if (!sameSize()) {
+          clearTimeout(fallback);
+          return reveal(false); // rotated while capturing: that picture no longer fits
+        }
         snapshotTimer.current = fallback;
         setSnapshot(uri.startsWith('file://') ? uri : `file://${uri}`); // reveal(true) on load
       } catch (e) {
@@ -269,11 +295,29 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     const sub = Appearance.addChangeListener(({ colorScheme }) => {
+      // Android also sends this on other configuration changes (rotation) with the same
+      // scheme. Only a real change is a reason to snapshot and crossfade.
+      if (colorScheme === systemRef.current) return;
       if (prefRef.current === 'system') crossfade(() => setSystem(colorScheme));
       else setSystem(colorScheme);
     });
     return () => sub.remove();
   }, [crossfade]);
+
+  // Rotation: a snapshot on screen is the old size, stretched. Drop it at once (and
+  // apply any change it was covering), never leave it over the new layout.
+  useEffect(() => {
+    const sub = Dimensions.addEventListener('change', () => {
+      if (!busy.current) return;
+      clearTimeout(snapshotTimer.current);
+      if (pending.current) reveal(false);
+      cancelAnimation(cover);
+      cover.set(0);
+      fadeAfterCommit.current = false;
+      finish();
+    });
+    return () => sub.remove();
+  }, [reveal, cover, finish]);
 
   const dark = settings.theme === 'system' ? system === 'dark' : settings.theme === 'dark';
   // Pages that hash to the same hues share one theme object (no re-render between them).
@@ -297,12 +341,11 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     fadeAfterCommit.current = false;
     requestAnimationFrame(() => {
       cover.set(
-        withTiming(0, { duration: 320, easing: EASE_OUT }, (done) => {
-          if (done) scheduleOnRN(finish);
-        }),
+        // Finished or interrupted, the snapshot goes: it must never outlive its fade.
+        withTiming(0, { duration: 320, easing: EASE_OUT }, () => scheduleOnRN(finish)),
       );
     });
-  }, [theme, cover, finish]);
+  }, [swaps, cover, finish]);
 
   const changeAppearance = useCallback(
     (patch: Partial<Pick<Settings, 'theme' | 'dynamicColor' | 'siteColors'>>) => crossfade(() => update(patch)),
