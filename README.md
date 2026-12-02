@@ -6,7 +6,7 @@
 
 <p align="center">A Gemini browser for Android.</p>
 
-Joon(जून) is a small, quiet browser for [Gemini](https://geminiprotocol.net/), the text-first corner of the internet often called the smolweb. Gopher and Finger work too. The page fills the screen, and everything else waits in one floating button.
+Joon(जुन) is a small, quiet browser for [Gemini](https://geminiprotocol.net/), the text-first corner of the internet often called the smolweb. Gopher and Finger work too. The page fills the screen, and everything else waits in one floating button.
 
 |        |        |      |
 | :----: | :----: | :----: |
