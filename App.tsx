@@ -1175,9 +1175,15 @@ function Browser({ home }: { home: string }) {
     () => paneContent((1 - ratio) * splitAvail, 0, insets.right),
     [paneContent, ratio, splitAvail, insets.right],
   );
-  // The left pane's width follows the divider live; the right pane takes the rest. As a
-  // pane closes, the divider folds away too, so the survivor ends at exactly full width.
+  // Pane widths. The left pane follows the divider live, the right one takes the rest; as
+  // a pane closes, the divider folds away too, so the survivor ends at exactly full width.
+  // Every pane always carries one of these, each setting its width explicitly: a width
+  // written by an animated style stays on the native view after that style is dropped, so
+  // a pane going from split to full screen (rotating to portrait) kept its landscape
+  // width, wider than the screen, and the page was cut off.
   const leftPaneStyle = useAnimatedStyle(() => ({ width: splitRatio.get() * (screenW - gutter.get()) }));
+  const rightPaneStyle = useAnimatedStyle(() => ({ width: (1 - splitRatio.get()) * (screenW - gutter.get()) }));
+  const fullPaneStyle = useAnimatedStyle(() => ({ width: '100%' as const }));
   const gutterStyle = useAnimatedStyle(() => ({ width: gutter.get() }));
   // The divider: drags resize, a release near an edge closes that side.
   const dividerStart = useSharedValue(0.5);
@@ -1614,7 +1620,12 @@ function Browser({ home }: { home: string }) {
     return (
       <Animated.View
         key={`pane-${tabId}`}
-        style={[where === 'left' ? leftPaneStyle : styles.root, styles.clip, { backgroundColor: pt.bg }]}
+        // No flex here: flex: 1 would override the explicit width.
+        style={[
+          where === 'left' ? leftPaneStyle : where === 'right' ? rightPaneStyle : fullPaneStyle,
+          styles.clip,
+          { backgroundColor: pt.bg },
+        ]}
         // Split: touching the other pane focuses it straight away (on touch, not on lift),
         // so the same tap can already follow a link there, and a scroll just focuses it.
         // onTouchStart only listens: it never takes the touch from the page.
