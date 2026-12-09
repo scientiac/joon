@@ -290,12 +290,16 @@ export function SchemeIcon({ url, size, color }: { url: string; size: number; co
   return <Ionicons name={scheme === 'gemini' ? 'planet-outline' : 'globe-outline'} size={size} color={color} />;
 }
 
-// Match only emoji sequences (default-emoji presentation, text-default emoji + FE0F
-// or skin-tone modifier, keycaps, regional-indicator flags, and ZWJ/modifier/tag
-// continuations) so plain digits, spaces, #, *, ©, ® keep the page font instead of
-// Noto Emoji's keycap glyphs.
-const EMOJI_SEQ =
-  '(?:[0-9#*]\\uFE0F?\\u20E3|\\p{Regional_Indicator}{2}|(?:\\p{Emoji_Presentation}|(?:\\p{Extended_Pictographic}|[\\u00A9\\u00AE\\u2122])\\uFE0F|\\p{Extended_Pictographic}\\p{Emoji_Modifier})(?:\\p{Emoji_Modifier}|\\uFE0F|[\\u{E0020}-\\u{E007F}])*(?:\\u200D(?:\\p{Emoji_Presentation}|\\p{Extended_Pictographic}\\uFE0F?)(?:\\p{Emoji_Modifier}|\\uFE0F|[\\u{E0020}-\\u{E007F}])*)*)';
+// Match emoji sequences: keycaps, regional-indicator flags, default-emoji characters,
+// text-default pictographs in emoji/symbol blocks (even without U+FE0F, since Android
+// falls back to NotoColorEmoji for them), any Extended_Pictographic/©/®/™ with U+FE0F
+// or skin-tone modifier, and ZWJ/modifier/tag continuations. Plain digits, spaces, #,
+// *, ©, ®, ™, ↔, ▶, ▪ without U+FE0F keep the page font.
+const PICTOGRAPH_NO_VS =
+  '(?=\\p{Extended_Pictographic})[\\u{2300}-\\u{23FF}\\u{2600}-\\u{27BF}\\u{2934}-\\u{2935}\\u{2B05}-\\u{2B07}\\u{3297}\\u{3299}\\u{1F000}-\\u{1FAFF}]';
+const EMOJI_BASE = `(?:\\p{Emoji_Presentation}|${PICTOGRAPH_NO_VS}|(?:\\p{Extended_Pictographic}|[\\u00A9\\u00AE\\u2122])\\uFE0F|\\p{Extended_Pictographic}\\p{Emoji_Modifier})`;
+const EMOJI_CONT = '(?:\\p{Emoji_Modifier}|\\uFE0E|\\uFE0F|[\\u{E0020}-\\u{E007F}])*';
+const EMOJI_SEQ = `(?:[0-9#*]\\uFE0F?\\u20E3|\\p{Regional_Indicator}{2}|${EMOJI_BASE}${EMOJI_CONT}(?:\\u200D(?:\\p{Emoji_Presentation}|\\p{Extended_Pictographic}\\uFE0F?)${EMOJI_CONT})*)`;
 const EMOJI_RE = new RegExp(EMOJI_SEQ, 'gu');
 const LEADING_EMOJI_RE = new RegExp(`^\\s*(${EMOJI_SEQ})\\s*`, 'u');
 
@@ -314,8 +318,8 @@ export function splitLeadingEmoji(label: string): { emoji: string; rest: string 
 
 /**
  * Renders `text` with emoji runs styled in Google's monochrome Noto Emoji when `monochrome` is on.
- * Strips U+FE0F because NotoEmoji_400Regular only declares U+FE0E in its cmap format 14 table;
- * leaving U+FE0F makes Android reject NotoEmoji and fall back to NotoColorEmoji (e.g. 🗞️).
+ * Strips U+FE0E/U+FE0F because NotoEmoji_400Regular only declares U+FE0E for a subset of glyphs
+ * and omits U+FE0F from its cmap format 14 table, which causes Android to fall back to NotoColorEmoji.
  */
 export function EmojiText({ text, monochrome }: { text: string; monochrome: boolean }) {
   if (!monochrome) return <>{text}</>;
@@ -326,7 +330,7 @@ export function EmojiText({ text, monochrome }: { text: string; monochrome: bool
     if (m.index > from) parts.push(text.slice(from, m.index));
     parts.push(
       <Text key={m.index} style={EMOJI_STYLE}>
-        {m[0].replace(/\uFE0F/g, '')}
+        {m[0].replace(/[\uFE0E\uFE0F]/g, '')}
       </Text>,
     );
     from = m.index + m[0].length;
