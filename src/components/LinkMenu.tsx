@@ -3,7 +3,7 @@ import { Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-na
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Animated, { FadeIn, FadeOut } from 'react-native-reanimated';
 import type { Theme } from '../theme';
-import { RETAIN } from './m3';
+import { EmojiText, RETAIN } from './m3';
 
 export type LinkTarget = { href: string; label: string; at: { x: number; y: number } };
 
@@ -70,7 +70,7 @@ export function LinkMenu({
       >
         <View style={styles.head}>
           <Text numberOfLines={1} style={[styles.label, { color: t.fg }]}>
-            {target.label}
+            <EmojiText text={target.label} monochrome={t.monochromeEmoji} />
           </Text>
           <Text numberOfLines={1} style={[styles.href, { color: t.muted }]}>
             {target.href.replace(/^gemini:\/\//, '')}
