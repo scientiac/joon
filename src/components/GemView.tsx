@@ -30,7 +30,7 @@ import { MONO, MONO_BOLD } from '../fonts';
 import type { Line } from '../gemtext';
 import type { Theme } from '../theme';
 import { mediaKindOf } from '../media';
-import { displayUrl, fileName } from '../url';
+import { displayUrl, fileName, visitKey } from '../url';
 import { Button } from './m3';
 import { AudioPlayerView, FittedImage, MediaCard, VideoPlayerView, type MediaState } from './media';
 
@@ -376,7 +376,7 @@ function LinkLine({
   const smol = scheme === 'gemini' || scheme === 'gopher' || scheme === 'finger'; // opens in Joon
   const host = smol ? displayUrl(href).host : '';
   const otherCapsule = smol && host !== ctx.pageHost;
-  const visited = ctx.visited.has(href);
+  const visited = ctx.visited.has(visitKey(href));
   const icon: LinkIcon =
     scheme === 'gopher'
       ? gopherIcon(href)

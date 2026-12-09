@@ -37,7 +37,7 @@ import { LinkMenu, type LinkTarget } from './src/components/LinkMenu';
 import { SelectView } from './src/components/SelectView';
 import { ImageViewer, type MediaState } from './src/components/media';
 import { COLLAPSED, Navigator, PHASE_MS, type Section, type Toast } from './src/components/Navigator';
-import { describeError, describeStatus } from './src/errors';
+import { describeError, describeStatus, unsupportedProtocol } from './src/errors';
 import type { InputRequest } from './src/components/sections/InputSection';
 import type { TabInfo } from './src/components/sections/TabsSection';
 import type { CertWarning } from './src/components/sections/TrustSection';
@@ -103,7 +103,7 @@ type Page = {
  * back from the page cache.
  */
 type Entry = { url: string; scrollY: number; page?: Page };
-type CertRequest = { url: string; status: number; meta: string };
+type CertRequest = { url: string; status: number; meta: string; from?: string[] };
 type LoadMode = 'push' | 'reload' | 'back';
 /** A tab keeps its own page, back/forward trail and scroll position. */
 type TabState = {
@@ -228,7 +228,7 @@ function Browser({ home }: { home: string }) {
   const newTabUrl = settings.newTabHome && settings.home ? settings.home : WELCOME_URL;
   const insets = useSafeAreaInsets();
   const reduced = useReducedMotion();
-  const { items: visits, add: addVisit, clear: clearVisits } = useHistory();
+  const { items: visits, visited, add: addVisit, clear: clearVisits } = useHistory();
   const identities = useIdentities();
   const { clientCertFor } = identities;
   const [back, setBack] = useState<Entry[]>([]);
@@ -362,7 +362,7 @@ function Browser({ home }: { home: string }) {
   );
 
   const load = useCallback(
-    async (url: string, mode: LoadMode = 'push', instant?: boolean) => {
+    async (url: string, mode: LoadMode = 'push', instant?: boolean, from?: string[]) => {
       const id = ++reqId.current;
       if (isInternal(url)) {
         // Built-in pages (the welcome page) render locally: no request.
@@ -413,7 +413,12 @@ function Browser({ home }: { home: string }) {
           setInput({ url: res.url, status: res.status, meta: res.meta });
           openSection('input');
         } else if (res.status >= 60 && res.status < 70) {
-          setCertRequest({ url: res.url, status: res.status, meta: res.meta });
+          setCertRequest({
+            url: res.url,
+            status: res.status,
+            meta: res.meta,
+            from: [...(from ?? []), url, ...(res.redirects ?? [])],
+          });
           openSection('identities');
         } else if (res.status >= 40 && pageRef.current) {
           // A failure on top of a page: say so in a toast and keep the page.
@@ -428,12 +433,14 @@ function Browser({ home }: { home: string }) {
               setOpen(false);
               setSection('none');
             }
-            if (res.meta === '' || res.meta.startsWith('text/gemini')) {
+            const aliases = [...(from ?? []), url, ...(res.redirects ?? [])];
+            const mime = res.meta.toLowerCase();
+            if (mime === '' || mime.startsWith('text/gemini')) {
               // The first heading names the page (a regex, rather than parsing the body twice).
               const heading = /^#{1,3}[ \t]*(.+)$/m.exec(res.body)?.[1]?.trim();
-              addVisit(res.url, heading || displayUrl(res.url).host);
-            } else if (!res.url.startsWith('gemini:') && (res.meta === GOPHER_MENU || res.meta === 'text/plain')) {
-              addVisit(res.url, displayUrl(res.url).host); // gopher menus and finger replies
+              addVisit(res.url, heading || displayUrl(res.url).host, aliases);
+            } else if (mime === GOPHER_MENU || mime.startsWith('text/')) {
+              addVisit(res.url, displayUrl(res.url).host, aliases); // gopher menus, finger replies, plain text
             }
           }
         }
@@ -556,7 +563,19 @@ function Browser({ home }: { home: string }) {
     (href: string) => {
       const target = resolveUrl(href, pageUrl);
       if (!isBrowsable(target)) {
-        Linking.openURL(target).catch(() => {}); // http, mailto…: the system handles those
+        // Redirect to a supporting app/browser when installed; otherwise tell the user why.
+        Promise.resolve()
+          .then(() => Linking.openURL(target))
+          .catch(() => {
+            log.info(`unsupported scheme (no handler): ${target}`);
+            setToast({
+              id: Date.now(),
+              url: target,
+              icon: 'alert-circle-outline',
+              ...unsupportedProtocol(target),
+              full: target,
+            });
+          });
         return;
       }
       // Read `open` from a ref: depending on it would re-render the whole page
@@ -880,7 +899,6 @@ function Browser({ home }: { home: string }) {
     }, 2500);
     return () => clearTimeout(fallback);
   }, []);
-  const visited = useMemo(() => new Set(visits.map((v) => v.url)), [visits]);
   const pageTitle = useMemo(() => {
     if (isInternal(pageUrl)) return 'New tab';
     const heading = lines.find((l) => l.kind === 'heading');
@@ -1547,7 +1565,7 @@ function Browser({ home }: { home: string }) {
     reloadPending.current = false;
     if (certRequest) {
       closeOnSuccess.current = true;
-      load(certRequest.url, 'push');
+      load(certRequest.url, 'push', undefined, certRequest.from);
     } else {
       load(pageUrl, 'reload');
     }

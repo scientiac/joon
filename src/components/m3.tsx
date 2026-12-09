@@ -1,5 +1,6 @@
 // Small Material 3 building blocks, coloured from the active (Material You) theme.
 import Ionicons from '@expo/vector-icons/Ionicons';
+import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import type { ReactNode } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useEffect, useState } from 'react';
@@ -12,7 +13,7 @@ import Animated, {
   withTiming,
   type CSSTransitionProperties,
 } from 'react-native-reanimated';
-import type { Theme } from '../theme';
+import type { Color, Theme } from '../theme';
 
 /**
  * Generous press retention for controls inside the navigator. Pressable cancels a tap
@@ -279,3 +280,11 @@ const progressStyles = StyleSheet.create({
   track: { height: 4, borderRadius: 2, overflow: 'hidden' },
   segment: { height: 4, borderRadius: 2 },
 });
+
+/** Dedicated icon per protocol (Gemini, Gopher, Finger), matching link icons in pages. */
+export function SchemeIcon({ url, size, color }: { url: string; size: number; color: Color }) {
+  const scheme = url.split(':')[0].toLowerCase();
+  if (scheme === 'gopher') return <MaterialCommunityIcons name="tunnel-outline" size={size} color={color} />;
+  if (scheme === 'finger') return <MaterialCommunityIcons name="hand-pointing-right" size={size} color={color} />;
+  return <Ionicons name={scheme === 'gemini' ? 'planet-outline' : 'globe-outline'} size={size} color={color} />;
+}
