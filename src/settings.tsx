@@ -10,6 +10,7 @@ export type Settings = {
   textSize: TextSize;
   dynamicColor: boolean; // Material You (Android 12+)
   siteColors: boolean; // colour each capsule by its first letter
+  monochromeEmoji: boolean; // render emojis on pages with Google's monochrome Noto Emoji
   newTabHome: boolean; // new tabs open the home capsule instead of the empty page
   selectHint: boolean; // show the "Text selection" toast when entering select mode
   searchEngines: string[]; // gemini:// URLs that take the query after "?"
@@ -26,6 +27,7 @@ export const DEFAULTS: Settings = {
   textSize: 'default',
   dynamicColor: true,
   siteColors: false,
+  monochromeEmoji: false,
   newTabHome: false,
   selectHint: true,
   searchEngines: [KENNEDY, MYSH],

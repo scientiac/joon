@@ -14,7 +14,7 @@ import { useVideoPlayer, VideoView } from 'expo-video';
 import Animated, { FadeIn, FadeOut, useAnimatedStyle, useSharedValue, withSpring } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { cacheFile, type MediaKind } from '../media';
-import { LinearProgress } from './m3';
+import { EmojiText, LinearProgress } from './m3';
 import { useBarOverride, type Theme } from '../theme';
 import { displayUrl, fileName } from '../url';
 
@@ -72,7 +72,7 @@ export function MediaCard({
         </View>
         <View style={styles.flex}>
           <Text numberOfLines={2} style={[styles.title, { color: t.fg }]}>
-            {label}
+            <EmojiText text={label} monochrome={t.monochromeEmoji} />
           </Text>
           <Text numberOfLines={1} style={[styles.subtitle, { color: t.muted }]}>
             {media?.state === 'loading' ? `Loading${media.bytes ? ` · ${formatSize(media.bytes)}` : '…'}` : subtitle}

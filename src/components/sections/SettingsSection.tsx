@@ -72,6 +72,14 @@ export function SettingsSection({ t, maxHeight }: { t: Theme; maxHeight: number 
           />
         </Group>
 
+        <SwitchRow
+          t={t}
+          label="Monochrome emoji"
+          detail="Outline emojis on pages"
+          value={settings.monochromeEmoji}
+          onChange={(monochromeEmoji) => update({ monochromeEmoji })}
+        />
+
         <Group t={t} label="Search engine">
           <SearchEngines t={t} />
         </Group>

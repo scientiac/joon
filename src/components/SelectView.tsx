@@ -4,6 +4,7 @@ import { hasAnsi, parseAnsi } from '../ansi';
 import { MONO, MONO_BOLD } from '../fonts';
 import type { Line } from '../gemtext';
 import { useBarOverride, type Theme } from '../theme';
+import { EmojiText } from './m3';
 
 /**
  * Select-text mode: the whole page as ONE selectable native text view, so Android's
@@ -67,7 +68,7 @@ function toSpans(lines: Line[], t: Theme): ReactNode[] {
             }}
           >
             {i > 0 ? '\n' : ''}
-            {line.text}
+            <EmojiText text={line.text} monochrome={t.monochromeEmoji} />
             {'\n'}
           </Text>,
         );
@@ -76,7 +77,7 @@ function toSpans(lines: Line[], t: Theme): ReactNode[] {
       case 'text':
         out.push(
           <Text key={i}>
-            {hasAnsi(line.text) ? plainAnsi(line.text) : line.text}
+            <EmojiText text={hasAnsi(line.text) ? plainAnsi(line.text) : line.text} monochrome={t.monochromeEmoji} />
             {'\n'}
           </Text>,
         );
@@ -85,7 +86,7 @@ function toSpans(lines: Line[], t: Theme): ReactNode[] {
         out.push(
           <Text key={i}>
             <Text style={{ color: t.accent }}>{'•  '}</Text>
-            {line.text}
+            <EmojiText text={line.text} monochrome={t.monochromeEmoji} />
             {'\n'}
           </Text>,
         );
@@ -93,7 +94,7 @@ function toSpans(lines: Line[], t: Theme): ReactNode[] {
       case 'quote':
         out.push(
           <Text key={i} style={{ color: t.muted, fontStyle: 'italic' }}>
-            {line.text}
+            <EmojiText text={line.text} monochrome={t.monochromeEmoji} />
             {'\n'}
           </Text>,
         );
@@ -101,7 +102,9 @@ function toSpans(lines: Line[], t: Theme): ReactNode[] {
       case 'link': // the label only: a capsule that wrote link text meant that text
         out.push(
           <Text key={i}>
-            <Text style={{ color: t.accent, fontWeight: '500' }}>{line.label}</Text>
+            <Text style={{ color: t.accent, fontWeight: '500' }}>
+              <EmojiText text={line.label} monochrome={t.monochromeEmoji} />
+            </Text>
             {'\n'}
           </Text>,
         );
@@ -110,7 +113,7 @@ function toSpans(lines: Line[], t: Theme): ReactNode[] {
         out.push(
           <Text key={i} style={{ fontFamily: MONO, fontSize: 13 * s, lineHeight: Math.round(13 * s * 1.3) }}>
             {'\n'}
-            {hasAnsi(line.text) ? ansiSpans(line.text, t) : line.text}
+            {hasAnsi(line.text) ? ansiSpans(line.text, t) : <EmojiText text={line.text} monochrome={t.monochromeEmoji} />}
             {'\n\n'}
           </Text>,
         );
@@ -146,7 +149,7 @@ function ansiSpans(text: string, t: Theme): ReactNode[] {
         fontFamily: span.style.bold ? MONO_BOLD : undefined,
       }}
     >
-      {span.text}
+      <EmojiText text={span.text} monochrome={t.monochromeEmoji} />
     </Text>
   ));
 }

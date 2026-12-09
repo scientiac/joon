@@ -15,6 +15,11 @@ Graphics licensed under **CC BY 4.0**: https://creativecommons.org/licenses/by/4
 Copyright 2020 The JetBrains Mono Project Authors (https://github.com/JetBrains/JetBrainsMono).
 Licensed under the **SIL Open Font License 1.1**: https://openfontlicense.org
 
+## Noto Emoji (monochrome emoji)
+
+Copyright 2013 Google LLC (https://github.com/googlefonts/noto-emoji).
+Licensed under the **SIL Open Font License 1.1**: https://openfontlicense.org
+
 ## Obtainium badge (README only, not in the app)
 
 `images/badge_obtainium.png` is the "Get it on Obtainium" badge from **Obtainium**, by Imran Remtulla and contributors: https://github.com/ImranR98/Obtainium (GPL-3.0). It's hosted here, as the Obtainium wiki asks, rather than hotlinked.
