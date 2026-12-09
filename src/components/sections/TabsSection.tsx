@@ -4,7 +4,7 @@ import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import type { Theme } from '../../theme';
 import { displayUrl } from '../../url';
 import { SectionHeader } from './SectionHeader';
-import { RETAIN, SchemeIcon } from '../m3';
+import { EmojiText, RETAIN, SchemeIcon } from '../m3';
 
 export type TabInfo = { id: number; url: string; title: string };
 
@@ -66,7 +66,7 @@ export function TabsSection({
                 </View>
                 <View style={styles.text}>
                   <Text numberOfLines={1} style={[styles.title, { color: active ? t.onAccentSoft : t.fg }]}>
-                    {title}
+                    <EmojiText text={title} monochrome={t.monochromeEmoji} />
                   </Text>
                   <Text numberOfLines={1} style={[styles.url, { color: active ? t.onAccentSoft : t.muted }]}>
                     {host}
