@@ -278,7 +278,11 @@ const GemLine = memo(function GemLine({ line, index, ctx }: { line: Line; index:
     case 'pre':
       return (
         <View style={styles.preWrap}>
-          {!!line.alt && <Text style={[styles.alt, { color: t.muted }]}>{line.alt}</Text>}
+          {!!line.alt && (
+            <Text style={[styles.alt, { color: t.muted }]}>
+              <EmojiText text={line.alt} monochrome={t.monochromeEmoji} />
+            </Text>
+          )}
           <PreScroll style={[styles.preBox, { backgroundColor: t.surface }]} label={line.alt || undefined}>
             <Text
               onLongPress={ctx.onSelectText}

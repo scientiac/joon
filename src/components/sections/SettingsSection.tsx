@@ -75,7 +75,7 @@ export function SettingsSection({ t, maxHeight }: { t: Theme; maxHeight: number 
         <SwitchRow
           t={t}
           label="Monochrome emoji"
-          detail="Outline emojis on pages"
+          detail="Use outlined emojis"
           value={settings.monochromeEmoji}
           onChange={(monochromeEmoji) => update({ monochromeEmoji })}
         />
