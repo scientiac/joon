@@ -31,6 +31,7 @@ export type Theme = {
   dynamic: boolean; // true when colours come from Material You
   site: boolean; // true when colours come from the current capsule (site colours)
   scale: number; // text size multiplier
+  monochromeEmoji: boolean; // render page emojis with Noto Emoji (outline)
   bg: Color; // surface
   fg: Color; // onSurface
   muted: Color; // onSurfaceVariant
@@ -48,7 +49,7 @@ export type Theme = {
   ripple: string; // state layer for touch ripples
 };
 
-type Roles = Omit<Theme, 'dark' | 'dynamic' | 'site' | 'scale'>;
+type Roles = Omit<Theme, 'dark' | 'dynamic' | 'site' | 'scale' | 'monochromeEmoji'>;
 
 const sys = (name: string) => PlatformColor(`@android:color/system_${name}`);
 
@@ -134,13 +135,14 @@ const SCALE = { small: 0.875, default: 1, large: 1.15 } as const;
 
 function buildTheme(dark: boolean, settings: Settings, siteUrl: string | null): Theme {
   const scale = SCALE[settings.textSize];
+  const monochromeEmoji = settings.monochromeEmoji;
   if (settings.siteColors && siteUrl && !siteUrl.startsWith('about:')) {
     const ripple = dark ? 'rgba(255,255,255,0.12)' : 'rgba(0,0,0,0.10)';
-    return { ...siteRoles(siteHues(siteUrl), dark), ripple, dark, dynamic: false, site: true, scale };
+    return { ...siteRoles(siteHues(siteUrl), dark), ripple, dark, dynamic: false, site: true, scale, monochromeEmoji };
   }
   const dynamic = supportsDynamicColor && settings.dynamicColor;
   const roles = dynamic ? (dark ? dynamicDark() : dynamicLight()) : dark ? baselineDark : baselineLight;
-  return { ...roles, dark, dynamic, site: false, scale };
+  return { ...roles, dark, dynamic, site: false, scale, monochromeEmoji };
 }
 
 type Ctx = {

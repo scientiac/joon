@@ -14,6 +14,7 @@ import Animated, {
   type CSSTransitionProperties,
 } from 'react-native-reanimated';
 import type { Color, Theme } from '../theme';
+import { EMOJI } from '../fonts';
 
 /**
  * Generous press retention for controls inside the navigator. Pressable cancels a tap
@@ -287,4 +288,32 @@ export function SchemeIcon({ url, size, color }: { url: string; size: number; co
   if (scheme === 'gopher') return <MaterialCommunityIcons name="tunnel-outline" size={size} color={color} />;
   if (scheme === 'finger') return <MaterialCommunityIcons name="hand-pointing-right" size={size} color={color} />;
   return <Ionicons name={scheme === 'gemini' ? 'planet-outline' : 'globe-outline'} size={size} color={color} />;
+}
+
+// Match only emoji sequences (default-emoji presentation, text-default emoji + FE0F,
+// keycaps, regional-indicator flags, and ZWJ/modifier/tag continuations) so plain
+// digits, spaces, #, *, ©, ® keep the page font instead of Noto Emoji's keycap glyphs.
+const EMOJI_RE =
+  /(?:[0-9#*]\uFE0F?\u20E3|\p{Regional_Indicator}{2}|(?:\p{Emoji_Presentation}|\p{Extended_Pictographic}\uFE0F)(?:\p{Emoji_Modifier}|\uFE0F|[\u{E0020}-\u{E007F}])*(?:\u200D(?:\p{Emoji_Presentation}|\p{Extended_Pictographic}\uFE0F?)(?:\p{Emoji_Modifier}|\uFE0F|[\u{E0020}-\u{E007F}])*)*)/gu;
+
+const EMOJI_STYLE = { fontFamily: EMOJI, fontWeight: '400' as const };
+
+/** Renders `text` with emoji runs styled in Google's monochrome Noto Emoji when `monochrome` is on. */
+export function EmojiText({ text, monochrome }: { text: string; monochrome: boolean }) {
+  if (!monochrome) return <>{text}</>;
+  const parts: ReactNode[] = [];
+  let from = 0;
+  EMOJI_RE.lastIndex = 0;
+  for (let m = EMOJI_RE.exec(text); m; m = EMOJI_RE.exec(text)) {
+    if (m.index > from) parts.push(text.slice(from, m.index));
+    parts.push(
+      <Text key={m.index} style={EMOJI_STYLE}>
+        {m[0]}
+      </Text>,
+    );
+    from = m.index + m[0].length;
+  }
+  if (!parts.length) return <>{text}</>;
+  if (from < text.length) parts.push(text.slice(from));
+  return <>{parts}</>;
 }

@@ -31,7 +31,7 @@ import type { Line } from '../gemtext';
 import type { Theme } from '../theme';
 import { mediaKindOf } from '../media';
 import { displayUrl, fileName, visitKey } from '../url';
-import { Button } from './m3';
+import { Button, EmojiText } from './m3';
 import { AudioPlayerView, FittedImage, MediaCard, VideoPlayerView, type MediaState } from './media';
 
 export type FileLine = Extract<Line, { kind: 'file' }>;
@@ -475,14 +475,15 @@ function gopherIcon(href: string): LinkIcon {
 
 /** Text with find-in-page matches marked; the active match stands out. */
 function Highlight({ text, find, index, t }: { text: string; find?: Find; index: number; t: Theme }) {
-  if (!find?.query) return <>{text}</>;
+  if (!find?.query) return <EmojiText text={text} monochrome={t.monochromeEmoji} />;
   const q = find.query.toLowerCase();
   const lower = text.toLowerCase();
   const parts: React.ReactNode[] = [];
   let from = 0;
   let occ = 0;
   for (let at = lower.indexOf(q); at !== -1; at = lower.indexOf(q, at + q.length)) {
-    if (at > from) parts.push(text.slice(from, at));
+    if (at > from)
+      parts.push(<EmojiText key={`p${at}`} text={text.slice(from, at)} monochrome={t.monochromeEmoji} />);
     const active = find.line === index && find.occ === occ;
     parts.push(
       <Text
@@ -493,14 +494,14 @@ function Highlight({ text, find, index, t }: { text: string; find?: Find; index:
             : { backgroundColor: t.accentSoft, color: t.onAccentSoft }
         }
       >
-        {text.slice(at, at + q.length)}
+        <EmojiText text={text.slice(at, at + q.length)} monochrome={t.monochromeEmoji} />
       </Text>,
     );
     from = at + q.length;
     occ++;
   }
-  if (!parts.length) return <>{text}</>;
-  parts.push(text.slice(from));
+  if (!parts.length) return <EmojiText text={text} monochrome={t.monochromeEmoji} />;
+  parts.push(<EmojiText key="end" text={text.slice(from)} monochrome={t.monochromeEmoji} />);
   return <>{parts}</>;
 }
 
@@ -525,7 +526,7 @@ function Ansi({ text, t }: { text: string; t: Theme }) {
               textDecorationLine: underline ? 'underline' : undefined,
             }}
           >
-            {span.text}
+            <EmojiText text={span.text} monochrome={t.monochromeEmoji} />
           </Text>
         );
       })}
