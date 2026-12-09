@@ -7,7 +7,7 @@ import type { Visit } from '../../history';
 import type { Theme } from '../../theme';
 import { displayUrl, isInternal } from '../../url';
 import { SectionHeader } from './SectionHeader';
-import { RETAIN } from '../m3';
+import { RETAIN, SchemeIcon } from '../m3';
 
 type Props = {
   t: Theme;
@@ -166,7 +166,7 @@ export function HistorySection(props: Props) {
                 android_ripple={{ color: t.ripple }}
                 style={styles.item}
               >
-                <Ionicons name={bookmark ? 'star' : 'time-outline'} size={20} color={bookmark ? t.accent : t.muted} />
+                <SchemeIcon url={v.url} size={20} color={bookmark ? t.accent : t.muted} />
                 <View style={styles.itemText}>
                   <Text numberOfLines={1} style={[styles.itemTitle, { color: t.fg }]}>
                     {v.title || host}

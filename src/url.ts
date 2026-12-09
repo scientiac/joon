@@ -80,6 +80,25 @@ export function hostPort(url: string): { host: string; port: number } {
   return { host, port: m?.[2] ? Number(m[2]) : 1965 };
 }
 
+const DEFAULT_PORT: Record<string, string> = { gemini: '1965', gopher: '70', finger: '79' };
+
+/**
+ * Canonical key for visited-link matching: lowercase host, strip userinfo (except
+ * Finger's `user@host`), drop default port and `#fragment`, empty root path -> '/'.
+ */
+export function visitKey(url: string): string {
+  const p = parse(url);
+  let authority = p.authority;
+  if (authority !== null) {
+    const hostport = (p.scheme === 'finger' ? authority : authority.slice(authority.lastIndexOf('@') + 1)).toLowerCase();
+    const m = /^(\[[^\]]+\]|[^:]*):(\d+)$/.exec(hostport);
+    const def = DEFAULT_PORT[p.scheme];
+    authority = m && def && m[2] === def ? m[1] : hostport;
+  }
+  const path = authority !== null && p.path === '' ? '/' : p.path;
+  return format({ ...p, authority, path, fragment: null });
+}
+
 /** Strip query and fragment. */
 export function withoutQuery(url: string): string {
   return format({ ...parse(url), query: null, fragment: null });

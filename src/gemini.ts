@@ -10,6 +10,7 @@ export type GeminiResponse = {
   meta: string; // MIME type, prompt, redirect target, or error message
   body: string; // decoded text (text/* responses)
   bodyBase64?: string | null; // raw bytes for everything else (images, files)
+  redirects?: string[]; // intermediate URLs followed to reach `url`
 };
 
 /** Gemini URLs may be at most 1024 bytes. */
@@ -156,6 +157,7 @@ export async function fetchGemini(
   onProgress?: (bytes: number) => void, // bytes received (native transport only)
 ): Promise<GeminiResponse> {
   let current = requestUrl(url);
+  const redirects: string[] = [];
   for (let i = 0; i <= MAX_REDIRECTS; i++) {
     if (!current.startsWith('gemini://')) throw new Error(`Unsupported scheme: ${current}`);
     const identity = await identityFor(current);
@@ -177,10 +179,11 @@ export async function fetchGemini(
     const status = Number(m[1]);
     const meta = m[2];
     if (status >= 30 && status < 40) {
+      redirects.push(current);
       current = requestUrl(resolveUrl(meta, current));
       continue;
     }
-    return { url: current, status, meta, body, bodyBase64 };
+    return { url: current, status, meta, body, bodyBase64, redirects: redirects.length ? redirects : undefined };
   }
   throw new Error('Too many redirects');
 }
