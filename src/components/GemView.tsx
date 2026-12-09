@@ -31,7 +31,7 @@ import type { Line } from '../gemtext';
 import type { Theme } from '../theme';
 import { mediaKindOf } from '../media';
 import { displayUrl, fileName, visitKey } from '../url';
-import { Button, EmojiText } from './m3';
+import { Button, EmojiText, splitLeadingEmoji } from './m3';
 import { AudioPlayerView, FittedImage, MediaCard, VideoPlayerView, type MediaState } from './media';
 
 export type FileLine = Extract<Line, { kind: 'file' }>;
@@ -377,6 +377,8 @@ function LinkLine({
   const host = smol ? displayUrl(href).host : '';
   const otherCapsule = smol && host !== ctx.pageHost;
   const visited = ctx.visited.has(visitKey(href));
+  const leading = t.emojiLinkIcons ? splitLeadingEmoji(line.label) : null;
+  const label = leading ? leading.rest : line.label;
   const icon: LinkIcon =
     scheme === 'gopher'
       ? gopherIcon(href)
@@ -405,8 +407,19 @@ function LinkLine({
           accessibilityHint={href}
           style={styles.link}
         >
-          <View style={[styles.linkIcon, visited && styles.visited]}>
-            {icon.set === 'mci' ? (
+          <View style={[styles.linkIcon, { minWidth: Math.ceil(20 * t.scale) }, visited && styles.visited]}>
+            {leading ? (
+              <Text
+                style={{
+                  color: t.accent,
+                  fontSize: 15 * t.scale,
+                  lineHeight: 20 * t.scale,
+                  includeFontPadding: false,
+                }}
+              >
+                <EmojiText text={leading.emoji} monochrome={t.monochromeEmoji} />
+              </Text>
+            ) : icon.set === 'mci' ? (
               <MaterialCommunityIcons name={icon.name} size={17 * t.scale} color={t.accent} />
             ) : (
               <Ionicons name={icon.name} size={16 * t.scale} color={t.accent} />
@@ -414,7 +427,7 @@ function LinkLine({
           </View>
           <Text style={[body, styles.flex, visited && styles.visited]}>
             <Text style={[styles.linkText, { color: t.accent }]}>
-              <Highlight text={line.label} find={ctx.find} index={index} t={t} />
+              <Highlight text={label} find={ctx.find} index={index} t={t} />
             </Text>
             {(otherCapsule || scheme !== 'gemini') && (
               <Text style={{ color: t.muted, fontSize: 13 * t.scale }}>
@@ -508,7 +521,7 @@ function Highlight({ text, find, index, t }: { text: string; find?: Find; index:
 /** Text with ANSI colour codes rendered as styled spans (astrobotany and friends). */
 function Ansi({ text, t }: { text: string; t: Theme }) {
   const spans = useMemo(() => (hasAnsi(text) ? parseAnsi(text, t.dark) : null), [text, t.dark]);
-  if (!spans) return <>{text}</>;
+  if (!spans) return <EmojiText text={text} monochrome={t.monochromeEmoji} />;
   return (
     <>
       {spans.map((span, i) => {
@@ -549,7 +562,7 @@ const styles = StyleSheet.create({
   content: { paddingHorizontal: 20 },
   linkClip: { borderRadius: 12, overflow: 'hidden', marginHorizontal: -8 },
   link: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 6, paddingHorizontal: 8 },
-  linkIcon: { width: 18, alignItems: 'center' },
+  linkIcon: { alignItems: 'center', justifyContent: 'center' },
   linkText: { fontWeight: '500' },
   visited: { opacity: 0.6 },
   image: { borderRadius: 12, marginVertical: 8 },

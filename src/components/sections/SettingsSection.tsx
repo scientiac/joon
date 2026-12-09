@@ -80,6 +80,14 @@ export function SettingsSection({ t, maxHeight }: { t: Theme; maxHeight: number 
           onChange={(monochromeEmoji) => update({ monochromeEmoji })}
         />
 
+        <SwitchRow
+          t={t}
+          label="Emoji link icons"
+          detail="Use a leading emoji as the link icon"
+          value={settings.emojiLinkIcons}
+          onChange={(emojiLinkIcons) => update({ emojiLinkIcons })}
+        />
+
         <Group t={t} label="Search engine">
           <SearchEngines t={t} />
         </Group>
