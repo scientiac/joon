@@ -1,7 +1,17 @@
 // Turn transport errors and Gemini failure statuses into short, human messages.
-import { displayUrl } from './url';
+import { displayUrl, parse } from './url';
 
 export type Problem = { title: string; detail?: string; retry: boolean };
+
+/** Message for links or addresses whose protocol Joon doesn't speak (only Gemini, Gopher, Finger). */
+export function unsupportedProtocol(url: string): Problem {
+  const scheme = parse(url).scheme;
+  return {
+    title: scheme ? `Can't open ${scheme}://` : 'Unsupported protocol',
+    detail: 'Joon only supports Gemini, Gopher and Finger.',
+    retry: false,
+  };
+}
 
 /** Network/TLS failures (bridge in Expo Go, or the native socket). */
 export function describeError(error: unknown, url: string): Problem {
@@ -19,7 +29,7 @@ export function describeError(error: unknown, url: string): Problem {
       retry: true,
     };
   if (/SSL|TLS|handshake|certificate/i.test(msg)) return { title: `Secure connection to ${host} failed`, retry: true };
-  if (/Unsupported scheme/i.test(msg)) return { title: 'Not a Gemini address', retry: false };
+  if (/Unsupported scheme/i.test(msg)) return unsupportedProtocol(url);
   if (/redirect/i.test(msg)) return { title: 'Too many redirects', retry: false };
   return { title: `Couldn't load ${host}`, detail: msg.replace(/^Dev bridge: /, ''), retry: true };
 }

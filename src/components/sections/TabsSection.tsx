@@ -4,7 +4,7 @@ import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import type { Theme } from '../../theme';
 import { displayUrl } from '../../url';
 import { SectionHeader } from './SectionHeader';
-import { RETAIN } from '../m3';
+import { RETAIN, SchemeIcon } from '../m3';
 
 export type TabInfo = { id: number; url: string; title: string };
 
@@ -48,7 +48,6 @@ export function TabsSection({
           // The empty page has no address: show it like any site, as "Empty page".
           const empty = tab.url.startsWith('about:');
           const { host, path } = empty ? { host: 'Empty page', path: '' } : displayUrl(tab.url);
-          const icon = empty ? 'add' : tab.url.startsWith('gemini:') ? 'planet-outline' : 'document-text-outline';
           const title = tab.title || (empty ? 'New tab' : host);
           return (
             <View key={tab.id} style={[styles.clip, active && { backgroundColor: t.accentSoft }]}>
@@ -59,7 +58,11 @@ export function TabsSection({
                 style={styles.main}
               >
                 <View style={[styles.tile, { backgroundColor: active ? t.accent : t.primaryContainer }]}>
-                  <Ionicons name={icon} size={18} color={active ? t.onAccent : t.onPrimaryContainer} />
+                  {empty ? (
+                    <Ionicons name="add" size={18} color={active ? t.onAccent : t.onPrimaryContainer} />
+                  ) : (
+                    <SchemeIcon url={tab.url} size={18} color={active ? t.onAccent : t.onPrimaryContainer} />
+                  )}
                 </View>
                 <View style={styles.text}>
                   <Text numberOfLines={1} style={[styles.title, { color: active ? t.onAccentSoft : t.fg }]}>
