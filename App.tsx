@@ -37,6 +37,7 @@ import { LinkMenu, type LinkTarget } from './src/components/LinkMenu';
 import { SelectView } from './src/components/SelectView';
 import { ImageViewer, type MediaState } from './src/components/media';
 import { COLLAPSED, Navigator, PHASE_MS, type Section, type Toast } from './src/components/Navigator';
+import { splitLeadingEmoji } from './src/components/m3';
 import { describeError, describeStatus, unsupportedProtocol } from './src/errors';
 import type { InputRequest } from './src/components/sections/InputSection';
 import type { TabInfo } from './src/components/sections/TabsSection';
@@ -122,7 +123,7 @@ const saveEntries = (entries: Entry[]): SavedEntry[] =>
   entries.slice(-30).map(({ url, scrollY }) => ({ url, scrollY }));
 
 /** Text a line contributes to find-in-page (coloured ANSI art is skipped). */
-function findText(line: Line): string {
+function findText(line: Line, emojiLinkIcons = false): string {
   switch (line.kind) {
     case 'text':
     case 'heading':
@@ -132,7 +133,7 @@ function findText(line: Line): string {
     case 'pre':
       return hasAnsi(line.text) ? '' : line.text;
     case 'link':
-      return line.label;
+      return emojiLinkIcons ? (splitLeadingEmoji(line.label)?.rest ?? line.label) : line.label;
     default:
       return '';
   }
@@ -915,12 +916,12 @@ function Browser({ home }: { home: string }) {
     if (!q) return [] as { line: number; occ: number }[];
     const out: { line: number; occ: number }[] = [];
     lines.forEach((line, i) => {
-      const text = findText(line).toLowerCase();
+      const text = findText(line, settings.emojiLinkIcons).toLowerCase();
       for (let at = text.indexOf(q), occ = 0; at !== -1; at = text.indexOf(q, at + q.length), occ++)
         out.push({ line: i, occ });
     });
     return out;
-  }, [lines, findQuery]);
+  }, [lines, findQuery, settings.emojiLinkIcons]);
   const activeMatch = matches[Math.min(findIndex, matches.length - 1)];
   const find = useMemo<Find | undefined>(
     () => (findQuery ? { query: findQuery, line: activeMatch?.line ?? -1, occ: activeMatch?.occ ?? -1 } : undefined),
