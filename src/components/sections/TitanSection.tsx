@@ -34,8 +34,9 @@ type Props = {
 
 /**
  * Titan upload composer inside the navigator (Lagrange-style): upload text or a local
- * file with MIME type and token, leaving the page underneath untouched. `;edit` and
- * custom `;parameters` come from the link and go straight back out on the wire.
+ * file with MIME type and token, leaving the page underneath untouched. A `;edit` link
+ * only pre-fills the text; the upload itself goes to the plain URL. Other link parameters
+ * are carried through.
  */
 export function TitanSection({
   t,
@@ -58,11 +59,7 @@ export function TitanSection({
   const { host, path } = displayUrl(target.url);
   const textBytes = draft.mode === 'text' ? utf8ToBase64(draft.text).size : 0;
   const payloadBytes = draft.mode === 'file' ? (draft.file?.size ?? 0) : textBytes;
-  const wireUrl = buildTitanUrl(target.url, payloadBytes, draft.mime, draft.token, {
-    edit: draft.edit,
-    editValue: draft.editValue,
-    params: draft.params,
-  });
+  const wireUrl = buildTitanUrl(target.url, payloadBytes, draft.mime, draft.token, { params: draft.params });
   const wireBytes = utf8Length(wireUrl);
   const urlTooLong = wireBytes > MAX_URL_BYTES;
 

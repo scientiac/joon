@@ -1,6 +1,7 @@
 // Titan (titan://): Gemini's companion upload protocol (same port 1965, TLS, TOFU and
-// client certificates). Requests carry `;mime=...;size=...;token=...;edit;...` parameters
-// on the URL followed by CRLF and the raw payload bytes; responses follow Gemini's format.
+// client certificates). Uploads carry `;mime=...;size=...;token=...;...` parameters on the
+// URL followed by CRLF and the raw payload bytes; responses follow Gemini's format.
+// A link's `;edit` asks for raw content, and is never part of the later upload.
 import forge from 'node-forge';
 import GeminiSocket, { type RawResponse } from '../modules/gemini-socket';
 import {
@@ -27,9 +28,8 @@ export type TitanTarget = {
   mime?: string; // pre-filled from ;mime=...
   size?: number; // hinted from ;size=...
   token?: string; // pre-filled from ;token=...
-  edit: boolean; // true when ;edit (or ;edit=1 / ;edit=true) was present
-  editValue?: string | null; // null for bare ;edit, string when link carried ;edit=<value>
-  params: TitanParam[]; // any other ;key=value or bare ;flag parameters in order
+  edit: boolean; // true when ;edit was present: fetch raw content first, then upload without it
+  params: TitanParam[]; // other ;key=value or bare ;flag parameters in order
 };
 
 export type TitanDraft = {
@@ -37,8 +37,6 @@ export type TitanDraft = {
   text: string;
   mime: string;
   token: string;
-  edit: boolean;
-  editValue?: string | null;
   params: TitanParam[];
   tokenFromSite?: boolean; // true when pre-filled from the saved per-site token
   file?: { name: string; uri: string; size: number; base64: string; mime: string };
@@ -81,7 +79,6 @@ export function parseTitanUrl(rawUrl: string): TitanTarget {
   let size: number | undefined;
   let token: string | undefined;
   let edit = false;
-  let editValue: string | null | undefined;
   const params: TitanParam[] = [];
 
   for (const part of rawParams) {
@@ -102,20 +99,14 @@ export function parseTitanUrl(rawUrl: string): TitanTarget {
       if (value !== null && value !== '') token = value;
     } else if (lower === 'edit') {
       const norm = value?.trim().toLowerCase();
-      if (norm === '0' || norm === 'false' || norm === 'no') {
-        edit = false;
-        editValue = undefined;
-      } else {
-        edit = true;
-        editValue = value && value.trim() !== '' ? value : null;
-      }
+      edit = norm !== '0' && norm !== 'false' && norm !== 'no';
     } else {
       params.push({ key: safeDecode(key), value });
     }
   }
 
   const cleanUrl = format({ scheme: 'titan', authority, path: basePath || '/', query, fragment: null });
-  return { url: cleanUrl, mime, size, token, edit, editValue, params };
+  return { url: cleanUrl, mime, size, token, edit, params };
 }
 
 /** Companion gemini:// URL for a titan:// target (for `;edit` prefetch and relative redirects). */
@@ -158,7 +149,9 @@ export function base64ByteLength(base64: string): number {
 }
 
 /**
- * Format the wire URL with `;mime=...;size=...;token=...;edit;...` (Lagrange order first).
+ * Format the upload URL with `;mime=...;size=...;token=...;...` (Lagrange order first).
+ * `;edit` is deliberately absent: it asks the server for raw content, so an upload
+ * carrying it would be read as another edit request rather than a save.
  * Only escapes delimiters/whitespace in token so tokens containing +, / or = stay intact.
  */
 export function buildTitanUrl(
@@ -166,7 +159,7 @@ export function buildTitanUrl(
   size: number,
   mime: string,
   token?: string,
-  opts?: { edit?: boolean; editValue?: string | null; params?: TitanParam[] },
+  opts?: { params?: TitanParam[] },
 ): string {
   const { url } = parseTitanUrl(baseUrl);
   const parts: string[] = [];
@@ -175,10 +168,6 @@ export function buildTitanUrl(
   parts.push(`size=${size}`);
   const cleanToken = token ? encodeToken(token) : '';
   if (cleanToken) parts.push(`token=${cleanToken}`);
-  if (opts?.edit) {
-    const val = opts.editValue ? encodeParamPart(opts.editValue) : '';
-    parts.push(val ? `edit=${val}` : 'edit');
-  }
   for (const p of opts?.params ?? []) {
     const key = encodeParamPart(p.key);
     if (!key || RESERVED_PARAMS.has(key.toLowerCase())) continue;
@@ -236,8 +225,6 @@ export async function titanUpload(
     size?: number;
     mime: string;
     token?: string;
-    edit?: boolean;
-    editValue?: string | null;
     params?: TitanParam[];
   },
   identityFor: (url: string) => Promise<ClientCert | null> = async () => null,
@@ -246,22 +233,13 @@ export async function titanUpload(
   // Always derive size from the exact bytes sent so header size= never drifts.
   const exactSize = base64ByteLength(opts.payloadBase64);
   if (exactSize > TITAN_MAX_BYTES) throw new Error('File is too large (over 32 MB).');
-  const wireUrl = buildTitanUrl(targetUrl, exactSize, opts.mime, opts.token, {
-    edit: opts.edit,
-    editValue: opts.editValue,
-    params: opts.params,
-  });
+  const wireUrl = buildTitanUrl(targetUrl, exactSize, opts.mime, opts.token, { params: opts.params });
   if (utf8Length(wireUrl) > MAX_URL_BYTES) {
     throw new Error('Request URL is over 1024 bytes. Shorten the token, MIME type or parameters.');
   }
   const { url: cleanUrl } = parseTitanUrl(targetUrl);
   const identity = await identityFor(cleanUrl);
-  const flags = [
-    opts.edit ? 'edit' : '',
-    ...(opts.params ?? []).map((p) => (p.value === null ? p.key : `${p.key}=${p.value}`)),
-  ]
-    .filter(Boolean)
-    .join(';');
+  const flags = (opts.params ?? []).map((p) => (p.value === null ? p.key : `${p.key}=${p.value}`)).join(';');
   log.info(
     `TITAN ${cleanUrl} (${exactSize} B, ${opts.mime || 'text/gemini'}${flags ? `, ${flags}` : ''})${
       identity ? ' (with identity)' : ''
