@@ -221,16 +221,16 @@ async function rawTitan(
     const id = onProgress ? `t${++progressSeq}` : null;
     const sub = id ? GeminiSocket.addListener('onProgress', (e) => e.id === id && onProgress!(e.bytes)) : null;
     try {
-      return await GeminiSocket.titan(
+      return await GeminiSocket.titan({
         host,
         port,
-        wireUrl,
+        url: wireUrl,
         payloadBase64,
-        TIMEOUT_MS,
-        identity?.cert ?? null,
-        identity?.key ?? null,
-        id,
-      );
+        timeoutMs: TIMEOUT_MS,
+        certPem: identity?.cert ?? null,
+        keyPem: identity?.key ?? null,
+        progressId: id,
+      });
     } finally {
       sub?.remove();
     }

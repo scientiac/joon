@@ -9,12 +9,13 @@ import android.view.Menu
 import android.view.MenuItem
 import android.view.View
 import android.widget.EditText
-import com.facebook.react.bridge.ReactContext
-import com.facebook.react.uimanager.UIManagerHelper
 import expo.modules.kotlin.Promise
 import expo.modules.kotlin.exception.CodedException
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
+import expo.modules.kotlin.records.Field
+import expo.modules.kotlin.records.Record
+import kotlinx.coroutines.launch
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.net.InetSocketAddress
@@ -73,6 +74,19 @@ private fun charsetOf(meta: String): java.nio.charset.Charset {
   } catch (e: Exception) {
     Charsets.UTF_8
   }
+}
+
+// An AsyncFunction takes at most eight parameters, Promise included, so Titan's
+// arguments travel as one JS object. A Record keeps the nullable fields type-safe.
+internal class TitanRequest : Record {
+  @Field val host: String = ""
+  @Field val port: Int = 0
+  @Field val url: String = ""
+  @Field val payloadBase64: String = ""
+  @Field val timeoutMs: Int = 0
+  @Field val certPem: String? = null
+  @Field val keyPem: String? = null
+  @Field val progressId: String? = null
 }
 
 private val tls12Hosts: MutableSet<String> = java.util.Collections.synchronizedSet(HashSet())
@@ -299,14 +313,14 @@ class GeminiSocketModule : Module() {
 
     // Titan upload: sends `<url>\r\n<raw payload>` over TLS (same TOFU and client cert
     // model as Gemini) and reads the Gemini-format response.
-    AsyncFunction("titan") { host: String, port: Int, url: String, payloadBase64: String, timeoutMs: Int, certPem: String?, keyPem: String?, progressId: String?, promise: Promise ->
+    AsyncFunction("titan") { args: TitanRequest, promise: Promise ->
       background(promise, "ERR_TITAN_NETWORK") {
-        val payload = if (payloadBase64.isEmpty()) ByteArray(0) else Base64.decode(payloadBase64, Base64.DEFAULT)
-        connect(contextFor(certPem, keyPem), host, port, timeoutMs).use { s ->
+        val payload = if (args.payloadBase64.isEmpty()) ByteArray(0) else Base64.decode(args.payloadBase64, Base64.DEFAULT)
+        connect(contextFor(args.certPem, args.keyPem), args.host, args.port, args.timeoutMs).use { s ->
           val certInfo = certInfo(s)
           try {
             s.outputStream.apply {
-              write("$url\r\n".toByteArray(Charsets.UTF_8))
+              write("${args.url}\r\n".toByteArray(Charsets.UTF_8))
               if (payload.isNotEmpty()) write(payload)
               flush()
             }
@@ -314,7 +328,7 @@ class GeminiSocketModule : Module() {
             // Server may have rejected the Titan header (e.g. oversized upload) and
             // closed early; still try reading its status line below.
           }
-          readGeminiResponse(s, certInfo, progressId)
+          readGeminiResponse(s, certInfo, args.progressId)
         }
       }
     }
@@ -428,11 +442,9 @@ class GeminiSocketModule : Module() {
     // Select a range inside a native EditText and activate Android's ActionMode +
     // drag handles (programmatic setSelection alone highlights text without handles).
     Function("showSelectionHandles") { viewTag: Int, start: Int, end: Int ->
-      val reactContext = appContext.reactContext as? ReactContext ?: return@Function Unit
-      reactContext.runOnUiQueueThread {
-        val view = UIManagerHelper
-          .getUIManagerForReactTag(reactContext, viewTag)
-          ?.resolveView(viewTag) as? EditText ?: return@runOnUiQueueThread
+      // findView is Expo's tag lookup (it works with Fabric); it must run on the UI thread.
+      appContext.mainQueue.launch {
+        val view = appContext.findView<EditText>(viewTag) ?: return@launch
         view.isCursorVisible = true
         if (!view.hasFocus()) view.requestFocus()
         startSelectionActionMode(view, start, end, attempt = 0)
