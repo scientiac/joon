@@ -80,7 +80,13 @@ export function hostPort(url: string): { host: string; port: number } {
   return { host, port: m?.[2] ? Number(m[2]) : 1965 };
 }
 
-const DEFAULT_PORT: Record<string, string> = { gemini: '1965', gopher: '70', finger: '79' };
+const DEFAULT_PORT: Record<string, string> = {
+  gemini: '1965',
+  titan: '1965',
+  gopher: '70',
+  gophers: '70',
+  finger: '79',
+};
 
 /**
  * Canonical key for visited-link matching: lowercase host, strip userinfo (except

@@ -18,6 +18,7 @@ import Animated, {
   interpolate,
   ReduceMotion,
   useAnimatedKeyboard,
+  useAnimatedReaction,
   useAnimatedStyle,
   useReducedMotion,
   useSharedValue,
@@ -26,13 +27,15 @@ import Animated, {
   type CSSTransitionProperties,
   type SharedValue,
 } from 'react-native-reanimated';
+import { scheduleOnRN } from 'react-native-worklets';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { Visit } from '../history';
 import type { Color, Theme } from '../theme';
+import { siteRoot } from '../siteColors';
 import { displayUrl } from '../url';
 import { RETAIN } from './m3';
 import { TOAST_H, ToastCard, toastDuration, type Toast } from './Toast';
-import { HistorySection } from './sections/HistorySection';
+import { HistorySection, type ReloadInterval } from './sections/HistorySection';
 import { IdentitiesSection } from './sections/IdentitiesSection';
 import type { Bookmark } from '../bookmarks';
 import { FindSection } from './sections/FindSection';
@@ -40,8 +43,10 @@ import { InputSection, type InputRequest } from './sections/InputSection';
 import { TabsSection, type TabInfo } from './sections/TabsSection';
 import { TrustSection, type CertWarning } from './sections/TrustSection';
 import { SettingsSection } from './sections/SettingsSection';
+import { TitanSection } from './sections/TitanSection';
+import type { TitanDraft, TitanTarget } from '../titan';
 
-export type Section = 'none' | 'history' | 'settings' | 'identities' | 'input' | 'tabs' | 'find' | 'trust';
+export type Section = 'none' | 'history' | 'settings' | 'identities' | 'input' | 'titan' | 'tabs' | 'find' | 'trust';
 
 export const COLLAPSED = 56; // the navigator circle
 const ROW = 56; // control row height when open (same as the circle, so the icon never shifts)
@@ -67,6 +72,8 @@ const FADE: CSSTransitionProperties = {
   transitionTimingFunction: cubicBezier(0.23, 1, 0.32, 1),
 };
 
+export type SiteHome = { url: string; label: string };
+
 type Props = {
   t: Theme;
   open: boolean;
@@ -74,10 +81,35 @@ type Props = {
   url: string;
   loading: boolean;
   bottom: number;
+  navTop?: SharedValue<number>; // peel top edge from screen bottom, live on the UI thread (for streams)
   hidden: SharedValue<number>; // 0 = shown, 1 = tucked away while reading
+  atEnd: SharedValue<number>; // 1 when scrolled to the bottom of a scrollable page
+  siteHome?: SiteHome; // Lagrange's capsule root when away from it
+  onSiteHome: (url: string) => void;
+  onSiteHomeMenu: (href: string, label: string, at: { x: number; y: number }) => void;
   history: Visit[];
   input?: InputRequest; // capsule asked a question (status 1x); the page stays as it is
-  onAnswer: (text: string) => void;
+  inputDraft: string;
+  onInputDraftChange: (text: string) => void;
+  onAnswer: (text: string, pinned: boolean) => Promise<boolean> | void;
+  pinnedInput: boolean;
+  onTogglePinInput: () => void;
+  isStream: boolean;
+  reloadInterval: ReloadInterval;
+  onCycleReload: () => void;
+  onInputFocusChange: (focused: boolean) => void;
+  inputSending: boolean;
+  titanTarget?: TitanTarget; // titan:// upload target opened in the navigator
+  titanDraft?: TitanDraft;
+  titanIdentity?: string;
+  titanSavedToken?: string;
+  titanLoadingExisting?: boolean;
+  titanPrefetchError?: string | null;
+  onTitanDraftChange: (draft: TitanDraft) => void;
+  onTitanSaveSiteToken: (token: string) => void;
+  onTitanLoadExisting: () => void;
+  onTitanUpload: (draft: TitanDraft) => void;
+  titanSending: boolean;
   onOpen: () => void;
   onClose: () => void;
   onTouchClose: () => void; // closed by tapping outside (back right after this is swallowed)
@@ -97,9 +129,8 @@ type Props = {
   onToastRetry: () => void;
   onToastDismiss: () => void;
   onStop: () => void; // abandon a slow load
-  selecting: boolean; // select-text mode: the circle becomes Done
+  selecting: boolean; // select-text mode: hides the capsule-home pill
   onSelectText: () => void;
-  onDoneSelecting: () => void;
   bookmarks: Bookmark[];
   bookmarked: boolean;
   onToggleBookmark: () => void;
@@ -149,6 +180,11 @@ export const Navigator = memo(function Navigator(p: Props) {
   const [measured, setMeasured] = useState<{ section: Section; height: number } | null>(null);
 
   const openV = useSharedValue(0);
+  const siteV = useSharedValue(0); // 0 = circle, 1 = expanded with capsule-home pill
+  const homeW = useSharedValue(0);
+  const siteHomeActive = !!p.siteHome && !p.selecting;
+  const hasSiteHome = useSharedValue(siteHomeActive ? 1 : 0);
+  const [atEndShown, setAtEndShown] = useState(false);
   const toastV = useSharedValue(0);
   const [shownToast, setShownToast] = useState<Toast | undefined>(p.toast); // kept while it shrinks away
   const [toastExpanded, setToastExpanded] = useState(false);
@@ -187,6 +223,36 @@ export const Navigator = memo(function Navigator(p: Props) {
   useEffect(() => {
     if (!active) setMeasured(null);
   }, [active]);
+
+  // Publish the peel's live top edge (from the bottom of the screen, including the
+  // keyboard lift) on the UI thread so streaming pages can end their viewport right
+  // above it and keep their latest line unobstructed.
+  const { bottom: navBottom, navTop } = p;
+  useAnimatedReaction(
+    () => {
+      const v = openV.get();
+      const s = sectionV.get();
+      const lift = Math.max(0, keyboard.height.get() + 12 - navBottom);
+      return navBottom + lift + COLLAPSED + v * (ROW - COLLAPSED) + s;
+    },
+    (top) => {
+      if (navTop) navTop.set(top);
+    },
+  );
+
+  // Capsule-home pill: expands out of the circle at the bottom of a page (or when it fits on screen).
+  useEffect(() => {
+    hasSiteHome.set(siteHomeActive ? 1 : 0);
+  }, [siteHomeActive, hasSiteHome]);
+  useAnimatedReaction(
+    () => (hasSiteHome.get() && homeW.get() > 0 ? p.atEnd.get() : 0),
+    (val, prev) => {
+      if (val !== prev) {
+        siteV.set(withSpring(val, PHASE));
+        scheduleOnRN(setAtEndShown, val > 0.5);
+      }
+    },
+  );
 
   // Pill ↔ circle: on close, waits for an open section to fold away first.
   useEffect(() => {
@@ -272,15 +338,22 @@ export const Navigator = memo(function Navigator(p: Props) {
     return { opacity: 1 - p.hidden.get(), transform: [{ translateY: tuck - lift }] };
   });
 
-  // The peel itself: circle → bar → bar + section.
+  // The peel itself: circle → capsule-home pill (at page end) or bar → bar + section.
   const peelStyle = useAnimatedStyle(() => {
     const v = openV.get();
+    const sv = siteV.get() * (1 - v); // hand off smoothly to the full row when opened
+    const siteExtra = Math.min(W - COLLAPSED, homeW.get() > 0 ? homeW.get() + PAD : 0);
     return {
-      width: COLLAPSED + v * (W - COLLAPSED),
+      width: COLLAPSED + Math.max(v * (W - COLLAPSED), sv * siteExtra),
       height: COLLAPSED + v * (ROW - COLLAPSED) + sectionV.get(),
-      borderRadius: interpolate(v, [0, 1], [COLLAPSED / 2, RADIUS]),
+      borderRadius: interpolate(Math.max(v, sv), [0, 1], [COLLAPSED / 2, RADIUS]),
     };
   });
+  const siteHomeStyle = useAnimatedStyle(() => ({
+    opacity:
+      interpolate(siteV.get(), [0.25, 0.9], [0, 1], Extrapolation.CLAMP) *
+      interpolate(openV.get(), [0, 0.3], [1, 0], Extrapolation.CLAMP),
+  }));
 
   const toastStyle = useAnimatedStyle(() => {
     const v = toastV.get();
@@ -340,7 +413,10 @@ export const Navigator = memo(function Navigator(p: Props) {
         <Animated.View style={[styles.peel, { backgroundColor: t.chrome }, peelStyle]}>
           {/* Control row: laid out at full width, anchored right, uncovered as the peel grows. */}
           <View style={[styles.row, { width: W }]}>
-            <Animated.View style={[styles.slot, { right: W - PAD - BTN }, revealStyle]}>
+            <Animated.View
+              pointerEvents={open ? 'auto' : 'none'}
+              style={[styles.slot, { right: W - PAD - BTN }, revealStyle]}
+            >
               <RoundButton
                 t={t}
                 label="Identities"
@@ -357,7 +433,10 @@ export const Navigator = memo(function Navigator(p: Props) {
             </Animated.View>
 
             {/* Outer view: UI-thread reveal. Inner: CSS focus ring. Kept apart on purpose. */}
-            <Animated.View style={[styles.address, { width: W - (PAD + BTN + PAD) * 2 }, revealStyle]}>
+            <Animated.View
+              pointerEvents={open ? 'auto' : 'none'}
+              style={[styles.address, { width: W - (PAD + BTN + PAD) * 2 }, revealStyle]}
+            >
               <View style={[styles.addressInner, { backgroundColor: t.surface }]}>
                 <Animated.View
                   pointerEvents="none"
@@ -423,6 +502,40 @@ export const Navigator = memo(function Navigator(p: Props) {
               </View>
             </Animated.View>
 
+            {siteHomeActive && p.siteHome && (
+              <Animated.View
+                pointerEvents={!open && atEndShown ? 'auto' : 'none'}
+                style={[styles.siteHome, { maxWidth: W - COLLAPSED - PAD }, siteHomeStyle]}
+              >
+                <View
+                  onLayout={(e) => homeW.set(e.nativeEvent.layout.width)}
+                  style={[styles.siteHomeClip, { backgroundColor: t.surface }]}
+                >
+                  <Pressable
+                    pressRetentionOffset={RETAIN}
+                    disabled={open || !atEndShown}
+                    onPress={() => p.onSiteHome(p.siteHome!.url)}
+                    onLongPress={(e) =>
+                      p.onSiteHomeMenu(p.siteHome!.url, p.siteHome!.label, {
+                        x: e.nativeEvent.pageX,
+                        y: e.nativeEvent.pageY,
+                      })
+                    }
+                    android_ripple={{ color: t.ripple }}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Go to ${p.siteHome.label} home`}
+                    accessibilityHint="Long-press for link options"
+                    style={styles.siteHomeButton}
+                  >
+                    <Ionicons name="planet-outline" size={16} color={t.accent} />
+                    <Text numberOfLines={1} style={[styles.siteHomeText, { color: t.fg }]}>
+                      {p.siteHome.label}
+                    </Text>
+                  </Pressable>
+                </View>
+              </Animated.View>
+            )}
+
             <View style={[styles.slot, { right: PAD }]}>
               <RoundButton
                 t={t}
@@ -434,7 +547,7 @@ export const Navigator = memo(function Navigator(p: Props) {
                   {p.loading ? (
                     <ActivityIndicator color={t.accent} />
                   ) : (
-                    <Ionicons name={p.selecting ? 'checkmark' : 'compass-outline'} size={24} color={t.accent} />
+                    <Ionicons name="compass-outline" size={24} color={t.accent} />
                   )}
                 </Animated.View>
                 <Animated.View style={[styles.icon, gearStyle]}>
@@ -476,6 +589,9 @@ export const Navigator = memo(function Navigator(p: Props) {
                     onSelectText={p.onSelectText}
                     onNewTab={p.onNewTab}
                     onClear={p.onClearHistory}
+                    isStream={p.isStream}
+                    reloadInterval={p.reloadInterval}
+                    onCycleReload={p.onCycleReload}
                   />
                 )}
                 {section === 'settings' && <SettingsSection t={t} maxHeight={maxSection} />}
@@ -514,7 +630,38 @@ export const Navigator = memo(function Navigator(p: Props) {
                   />
                 )}
                 {section === 'input' && p.input && (
-                  <InputSection t={t} request={p.input} maxHeight={maxSection} onSubmit={p.onAnswer} />
+                  <InputSection
+                    key={siteRoot(p.input.url)}
+                    t={t}
+                    request={p.input}
+                    maxHeight={maxSection}
+                    draft={p.inputDraft}
+                    onDraftChange={p.onInputDraftChange}
+                    onSubmit={p.onAnswer}
+                    pinned={p.pinnedInput}
+                    onTogglePin={p.onTogglePinInput}
+                    onFocusChange={p.onInputFocusChange}
+                    sending={p.inputSending}
+                  />
+                )}
+                {section === 'titan' && p.titanTarget && p.titanDraft && (
+                  <TitanSection
+                    key={p.titanTarget.url}
+                    t={t}
+                    target={p.titanTarget}
+                    draft={p.titanDraft}
+                    identity={p.titanIdentity}
+                    savedToken={p.titanSavedToken}
+                    loadingExisting={p.titanLoadingExisting}
+                    prefetchError={p.titanPrefetchError}
+                    sending={p.titanSending}
+                    maxHeight={maxSection}
+                    onDraftChange={p.onTitanDraftChange}
+                    onSaveSiteToken={p.onTitanSaveSiteToken}
+                    onLoadExisting={p.onTitanLoadExisting}
+                    onUpload={p.onTitanUpload}
+                    onCancel={p.onClose}
+                  />
                 )}
                 {section === 'identities' && (
                   <IdentitiesSection
@@ -529,13 +676,13 @@ export const Navigator = memo(function Navigator(p: Props) {
             )}
           </View>
 
-          {/* Collapsed, the whole circle is one big target. */}
+          {/* Collapsed, the right-hand circle opens the navigator (leaving room for the capsule-home pill). */}
           {!open && (
             <Pressable
               pressRetentionOffset={RETAIN}
-              style={StyleSheet.absoluteFill}
-              onPressIn={p.selecting ? undefined : previewOpen}
-              onPress={p.selecting ? p.onDoneSelecting : commitOpen}
+              style={styles.collapsedHit}
+              onPressIn={previewOpen}
+              onPress={commitOpen}
               onPressOut={settleIfCancelled}
               accessibilityRole="button"
               accessibilityLabel="Open navigator"
@@ -738,5 +885,17 @@ const styles = StyleSheet.create({
   flex: { flex: 1 },
   pillButton: { width: 36, height: 36, alignItems: 'center', justifyContent: 'center' },
   displayText: { flex: 1, fontSize: 15 },
+  collapsedHit: { position: 'absolute', right: 0, top: 0, bottom: 0, width: COLLAPSED },
+  siteHome: { position: 'absolute', top: PAD, right: PAD + BTN + PAD, height: BTN },
+  siteHomeClip: { height: BTN, borderRadius: BTN / 2, overflow: 'hidden' },
+  siteHomeButton: {
+    height: BTN,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingLeft: 14,
+    paddingRight: 16,
+  },
+  siteHomeText: { fontSize: 14, fontWeight: '500', flexShrink: 1 },
   sectionArea: { position: 'absolute', top: ROW, right: 0 },
 });

@@ -1,6 +1,7 @@
 import Ionicons from '@expo/vector-icons/Ionicons';
-import { useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
+import { useEffect, useRef, useState, type ComponentRef } from 'react';
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { MAX_URL_BYTES, utf8Length } from '../../gemini';
 import type { Theme } from '../../theme';
 import { displayUrl, withoutQuery } from '../../url';
@@ -8,32 +9,103 @@ import { RETAIN } from '../m3';
 
 export type InputRequest = { url: string; status: number; meta: string };
 
-type Props = { t: Theme; request: InputRequest; maxHeight: number; onSubmit: (text: string) => void };
+type Props = {
+  t: Theme;
+  request: InputRequest;
+  maxHeight: number;
+  draft: string;
+  onDraftChange: (text: string) => void;
+  onSubmit: (text: string, pinned: boolean) => Promise<boolean> | void;
+  pinned: boolean;
+  onTogglePin: () => void;
+  onFocusChange: (focused: boolean) => void;
+  sending?: boolean;
+};
 
 /**
  * A capsule asked a question (status 10, or 11 for sensitive input). The page you
- * were on stays put; the question and the answer field live here.
+ * were on stays put; the question and answer field live here. Pinning keeps this
+ * input bound to its site across tab switches and reloads (e.g. a streaming chat room).
  */
-export function InputSection({ t, request, maxHeight, onSubmit }: Props) {
-  const [text, setText] = useState('');
+export function InputSection({
+  t,
+  request,
+  maxHeight,
+  draft,
+  onDraftChange,
+  onSubmit,
+  pinned,
+  onTogglePin,
+  onFocusChange,
+  sending,
+}: Props) {
   const sensitive = request.status === 11;
-  const { host } = displayUrl(request.url);
+  const effectivePinned = pinned && !sensitive;
+  const [text, setText] = useState(sensitive ? '' : draft);
+  const inputRef = useRef<ComponentRef<typeof TextInput>>(null);
+  const { host, path } = displayUrl(withoutQuery(request.url));
+
+  // Release focus lock when the section closes or unmounts.
+  useEffect(() => () => onFocusChange(false), [onFocusChange]);
+
+  // Keep draft in sync when switching between unpinned prompts on the same site (no remount).
+  const prevUrl = useRef(request.url);
+  useEffect(() => {
+    if (prevUrl.current !== request.url) {
+      prevUrl.current = request.url;
+      if (!effectivePinned) setText(sensitive ? '' : draft);
+    }
+  }, [request.url, effectivePinned, sensitive, draft]);
+
+  const handleChange = (next: string) => {
+    setText(next);
+    if (!sensitive) onDraftChange(next);
+  };
 
   // The answer travels in the URL, which Gemini caps at 1024 bytes.
   const remaining = MAX_URL_BYTES - utf8Length(`${withoutQuery(request.url)}?${encodeURIComponent(text)}`);
-  const canSend = text.length > 0 && remaining >= 0;
+  const canSend = text.length > 0 && remaining >= 0 && !sending;
+
+  const submit = async () => {
+    if (!canSend) return;
+    const sent = text;
+    if (!effectivePinned) {
+      onSubmit(sent, false);
+      return;
+    }
+    const ok = await onSubmit(sent, true);
+    if (ok) {
+      setText((cur) => {
+        if (cur === sent) {
+          onDraftChange('');
+          return '';
+        }
+        return cur;
+      });
+    }
+    inputRef.current?.focus();
+  };
 
   return (
     // Scrolls when the question and field don't fit (landscape, keyboard up).
-    <ScrollView style={{ maxHeight }} contentContainerStyle={styles.root} keyboardShouldPersistTaps="handled">
-      <Text style={[styles.host, { color: t.accent }]}>{host}</Text>
+    <ScrollView
+      style={{ maxHeight, flexShrink: 1 }}
+      contentContainerStyle={styles.root}
+      keyboardShouldPersistTaps="handled"
+    >
+      <Text numberOfLines={1} style={[styles.host, { color: t.accent }]}>
+        {`${host}${path}`}
+      </Text>
       <Text style={[styles.question, { color: t.fg }]}>{request.meta || 'Enter a response'}</Text>
 
       <View style={[styles.field, { backgroundColor: t.surface }]}>
         <TextInput
+          ref={inputRef}
           disableFullscreenUI
           value={text}
-          onChangeText={setText}
+          onChangeText={handleChange}
+          onFocus={() => onFocusChange(true)}
+          onBlur={() => onFocusChange(false)}
           autoFocus
           multiline={!sensitive} // Android can't mask multi-line fields
           secureTextEntry={sensitive}
@@ -42,23 +114,54 @@ export function InputSection({ t, request, maxHeight, onSubmit }: Props) {
           textAlignVertical="top"
           autoCapitalize="sentences"
           style={[styles.input, { color: t.fg }]}
-          onSubmitEditing={sensitive && canSend ? () => onSubmit(text) : undefined}
+          onSubmitEditing={sensitive && canSend ? submit : undefined}
         />
         <View style={styles.footer}>
-          <Text style={[styles.counter, { color: remaining < 0 ? t.error : t.muted }]}>
+          {!sensitive ? (
+            <View
+              style={[
+                styles.pinClip,
+                { borderWidth: 1, borderColor: effectivePinned ? 'transparent' : t.outline },
+                effectivePinned && { backgroundColor: t.accentSoft },
+              ]}
+            >
+              <Pressable
+                pressRetentionOffset={RETAIN}
+                onPress={onTogglePin}
+                android_ripple={{ color: t.ripple }}
+                accessibilityRole="button"
+                accessibilityState={{ selected: effectivePinned }}
+                accessibilityLabel={effectivePinned ? 'Unpin input' : 'Pin input'}
+                style={styles.pin}
+              >
+                <MaterialCommunityIcons
+                  name={effectivePinned ? 'pin' : 'pin-outline'}
+                  size={19}
+                  color={effectivePinned ? t.onAccentSoft : t.accent}
+                />
+              </Pressable>
+            </View>
+          ) : (
+            <View />
+          )}
+          <Text numberOfLines={1} style={[styles.counter, { color: remaining < 0 ? t.error : t.muted }]}>
             {remaining < 100 ? `${remaining} bytes left` : sensitive ? 'Not shown on screen' : ''}
           </Text>
           <View style={[styles.sendClip, !canSend && styles.disabled]}>
             <Pressable
               pressRetentionOffset={RETAIN}
-              onPress={() => onSubmit(text)}
+              onPress={submit}
               disabled={!canSend}
               android_ripple={{ color: t.ripple }}
               accessibilityRole="button"
               accessibilityLabel="Send"
               style={[styles.send, { backgroundColor: t.accent }]}
             >
-              <Ionicons name="arrow-up" size={20} color={t.onAccent} />
+              {sending ? (
+                <ActivityIndicator size="small" color={t.onAccent} />
+              ) : (
+                <Ionicons name="arrow-up" size={20} color={t.onAccent} />
+              )}
             </Pressable>
           </View>
         </View>
@@ -73,9 +176,11 @@ const styles = StyleSheet.create({
   question: { fontSize: 17, lineHeight: 24, paddingHorizontal: 4, marginBottom: 6 },
   field: { borderRadius: 20, paddingTop: 4, paddingHorizontal: 4, paddingBottom: 4 },
   input: { minHeight: 44, maxHeight: 160, fontSize: 16, lineHeight: 22, paddingHorizontal: 12, paddingVertical: 8 },
-  footer: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingLeft: 12 },
-  counter: { fontSize: 12 },
-  sendClip: { borderRadius: 20, overflow: 'hidden' },
-  send: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center' },
+  footer: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  counter: { flex: 1, fontSize: 12, textAlign: 'right' },
+  pinClip: { width: 40, height: 40, borderRadius: 20, overflow: 'hidden' },
+  pin: { flex: 1, alignItems: 'center', justifyContent: 'center' },
+  sendClip: { width: 40, height: 40, borderRadius: 20, overflow: 'hidden' },
+  send: { flex: 1, alignItems: 'center', justifyContent: 'center' },
   disabled: { opacity: 0.38 },
 });

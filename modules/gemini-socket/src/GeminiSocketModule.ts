@@ -32,6 +32,17 @@ declare class GeminiSocketModule extends NativeModule<Events> {
     keyPem: string | null,
     progressId: string | null,
   ): Promise<RawResponse>;
+  /** Titan upload: sends `<url>\r\n<raw payload>` over TLS and reads a Gemini-format response. */
+  titan(
+    host: string,
+    port: number,
+    url: string,
+    payloadBase64: string,
+    timeoutMs: number,
+    certPem: string | null,
+    keyPem: string | null,
+    progressId: string | null,
+  ): Promise<RawResponse>;
   /** A response that never ends: events arrive as onStream; resolves when it closes. */
   stream(
     host: string,
@@ -45,6 +56,15 @@ declare class GeminiSocketModule extends NativeModule<Events> {
   cancelStream(id: string): void;
   /** Plain TCP (Gopher, Finger): send `payload`, read to EOF. */
   tcp(host: string, port: number, payload: string, timeoutMs: number): Promise<{ text: string; base64: string }>;
+  /** TLS TCP (Gophers): send `payload`, read to EOF, returning server cert info for TOFU. */
+  tcpTls(
+    host: string,
+    port: number,
+    payload: string,
+    timeoutMs: number,
+  ): Promise<{ text: string; base64: string; certFingerprint?: string | null; certExpires?: number | null }>;
+  /** Activate Android's selection ActionMode + handles on a pre-selected range. */
+  showSelectionHandles(viewTag: number, start: number, end: number): void;
   /** RSA-2048 private key, PKCS#8 PEM. */
   generateKey(): Promise<string>;
 }

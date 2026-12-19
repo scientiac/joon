@@ -3,12 +3,12 @@ import { displayUrl, parse } from './url';
 
 export type Problem = { title: string; detail?: string; retry: boolean };
 
-/** Message for links or addresses whose protocol Joon doesn't speak (only Gemini, Gopher, Finger). */
+/** Message for links or addresses whose protocol Joon doesn't speak. */
 export function unsupportedProtocol(url: string): Problem {
   const scheme = parse(url).scheme;
   return {
     title: scheme ? `Can't open ${scheme}://` : 'Unsupported protocol',
-    detail: 'Joon only supports Gemini, Gopher and Finger.',
+    detail: 'Joon only supports Gemini, Titan, Gopher, Gophers and Finger.',
     retry: false,
   };
 }
