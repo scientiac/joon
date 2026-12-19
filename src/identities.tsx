@@ -27,16 +27,28 @@ const keyName = (id: string) => `joon.identity.${id}.key`;
 
 const randomHex = (n: number) => Array.from(getRandomBytes(n), (b) => b.toString(16).padStart(2, '0')).join('');
 
+/**
+ * Normalize a URL for scope matching/creation: Titan uploads share Gemini scopes
+ * on the same capsule (without `;mime=...;size=...;token=...;edit` parameters).
+ */
+function scopeUrl(url: string): string {
+  const p = parse(url);
+  if (p.scheme !== 'titan') return url;
+  const rest = `${p.path}${p.query !== null ? `?${p.query}` : ''}`;
+  const clean = rest.split(';')[0];
+  return `gemini://${p.authority ?? ''}${clean}`;
+}
+
 /** Default scope when turning an identity on for a page: the capsule it lives in. */
 export function capsuleScope(url: string): string {
-  const p = parse(url);
+  const p = parse(scopeUrl(url));
   const tilde = /^\/~[^/]+\//.exec(p.path); // shared hosts like tilde.team/~user/
   return `${p.scheme}://${p.authority}${tilde ? tilde[0] : '/'}`;
 }
 
 /** Narrower scope: this page's directory and everything below it. */
 export function pathScope(url: string): string {
-  const base = withoutQuery(url);
+  const base = withoutQuery(scopeUrl(url));
   return base.slice(0, base.lastIndexOf('/') + 1);
 }
 
@@ -77,10 +89,12 @@ export function IdentitiesProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const forUrl = useCallback((url: string) => {
+    const normalized = scopeUrl(url);
     let best: { identity: Identity; scope: string } | null = null;
     for (const identity of itemsRef.current) {
       for (const scope of identity.scopes) {
-        if (url.startsWith(scope) && (!best || scope.length > best.scope.length)) best = { identity, scope };
+        const matches = url.startsWith(scope) || (normalized !== url && normalized.startsWith(scope));
+        if (matches && (!best || scope.length > best.scope.length)) best = { identity, scope };
       }
     }
     return best;

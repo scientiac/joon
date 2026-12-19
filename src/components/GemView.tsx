@@ -16,14 +16,17 @@ import {
   type ViewStyle,
 } from 'react-native';
 import { GestureDetector, usePanGesture } from 'react-native-gesture-handler';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Animated, {
   cancelAnimation,
   cubicBezier,
   scrollTo,
   useAnimatedReaction,
   useAnimatedRef,
+  useAnimatedStyle,
   useSharedValue,
   withDecay,
+  type SharedValue,
 } from 'react-native-reanimated';
 import { hasAnsi, parseAnsi } from '../ansi';
 import { MONO, MONO_BOLD } from '../fonts';
@@ -46,7 +49,7 @@ type Props = {
   onView: (uri: string) => void; // full-screen image
   onLink: (href: string) => void;
   onLinkMenu: (href: string, label: string, at: { x: number; y: number }) => void; // at: where the finger is
-  onSelectText?: () => void; // long-press on text: switch to whole-page text selection
+  onSelectText?: (lineIndex?: number) => void; // long-press on text: switch to whole-page text selection
   onSaveFile: (line: FileLine) => void;
   onScroll?: any; // animated scroll handler
   contentStyle?: ViewStyle;
@@ -55,8 +58,10 @@ type Props = {
   restoreY?: number; // scroll offset to return to (going back)
   canRefresh: boolean; // built-in pages have nothing to refresh
   onReady?: () => void; // the page is on screen at its final scroll position
+  onFits?: (fits: boolean) => void; // content fits on screen without scrolling (updated on layout/size)
   find?: Find;
   follow?: boolean; // a live stream: stay at the newest line while you're at the bottom
+  navTop?: SharedValue<number>; // live peel top edge from screen bottom, so a stream ends above it
 };
 
 /** Find in page: highlight `query`; the active match is occurrence `occ` on line `line`. */
@@ -81,23 +86,72 @@ type Ctx = Pick<
 export const GemView = memo(
   forwardRef<FlatList<Line> | null, Props>(function GemView(props, ref) {
     const { lines, t, pageHost, visited, media, onMedia, onView, onLink, onLinkMenu, onSaveFile, onSelectText } = props;
-    const { onScroll, contentStyle, refreshing, onRefresh, restoreY, find, canRefresh, onReady, follow } = props;
+    const { onScroll, contentStyle, refreshing, onRefresh, restoreY, find, canRefresh, onReady, onFits, follow, navTop } =
+      props;
+    const insets = useSafeAreaInsets();
+    const { height: screenH } = useWindowDimensions();
+    const viewH = useRef(0);
+    const contentH = useRef(0);
+    const contentHSV = useSharedValue(0);
+    const lastFits = useRef<boolean | null>(null);
+    const reportFits = () => {
+      if (!onFits || !ready || !viewH.current || !contentH.current) return;
+      const fits = contentH.current <= viewH.current + 48;
+      if (fits !== lastFits.current) {
+        lastFits.current = fits;
+        onFits(fits);
+      }
+    };
     // Following: at the bottom when the page last stopped scrolling (a stream starts there).
     const atEnd = useRef(true);
+    const atEndSV = useSharedValue(1);
     const trackEnd = (e: NativeSyntheticEvent<NativeScrollEvent>) => {
       const { contentOffset, layoutMeasurement, contentSize } = e.nativeEvent;
-      atEnd.current = contentOffset.y + layoutMeasurement.height >= contentSize.height - 80;
+      const end = contentOffset.y + layoutMeasurement.height >= contentSize.height - 80;
+      atEnd.current = end;
+      atEndSV.set(end ? 1 : 0);
     };
-    const list = useRef<FlatList<Line>>(null);
+    const list = useAnimatedRef<FlatList<Line>>();
     const restored = useRef(!restoreY);
     // A page returning to a saved position stays invisible until it's scrolled
     // there, then fades in: no flash of the top of the page, no visible jump.
     const [ready, setReady] = useState(!restoreY);
-    useImperativeHandle(ref, () => list.current as FlatList<Line>, []);
+    useImperativeHandle(ref, () => list.current as FlatList<Line>, [list]);
+    // On a stream, end the viewport right above the navigator/input/keyboard so older
+    // content clips at the top and the newest lines are never covered.
+    const streamWrapStyle = useAnimatedStyle(() => {
+      if (!follow || !navTop) return { paddingBottom: 0 };
+      const maxPad = Math.max(0, screenH - insets.top - 24);
+      return { paddingBottom: Math.min(maxPad, Math.max(0, navTop.get())) };
+    });
+    // Follow the viewport resize on the same UI-thread frame (no lag behind keyboard/peel).
+    useAnimatedReaction(
+      () => (follow && navTop ? navTop.get() : -1),
+      (top, prev) => {
+        if (top < 0 || prev === null || top === prev || !atEndSV.get()) return;
+        const h = contentHSV.get();
+        if (!h) return;
+        const maxPad = Math.max(0, screenH - insets.top - 24);
+        const pad = Math.min(maxPad, Math.max(0, top));
+        scrollTo(list, 0, Math.max(0, h - (screenH - pad)), false);
+      },
+    );
     useEffect(() => {
-      if (ready) onReady?.();
+      if (ready) {
+        onReady?.();
+        reportFits();
+      }
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [ready]);
+    // Split view: focusing an already-mounted pane attaches onFits without remounting or re-laying out.
+    useEffect(() => {
+      if (!onFits) {
+        lastFits.current = null;
+        return;
+      }
+      reportFits();
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [onFits]);
     useEffect(() => {
       if (ready) return;
       const fallback = setTimeout(() => setReady(true), 450); // short pages never get tall enough
@@ -114,7 +168,7 @@ export const GemView = memo(
     );
 
     return (
-      <Animated.View style={[styles.fill, { opacity: ready ? 1 : 0 }]}>
+      <Animated.View style={[styles.fill, { opacity: ready ? 1 : 0 }, streamWrapStyle]}>
         <Animated.FlatList
           ref={list as any}
           data={lines}
@@ -134,7 +188,17 @@ export const GemView = memo(
           // Returning to a page: jump to the saved position as soon as there's room, then reveal.
           onScrollEndDrag={follow ? trackEnd : undefined}
           onMomentumScrollEnd={follow ? trackEnd : undefined}
+          onLayout={(e) => {
+            const nextH = e.nativeEvent.layout.height;
+            const resized = viewH.current > 0 && Math.abs(nextH - viewH.current) > 0.5;
+            viewH.current = nextH;
+            reportFits();
+            if (follow && restored.current && atEnd.current && resized) list.current?.scrollToEnd({ animated: false });
+          }}
           onContentSizeChange={(_, h) => {
+            contentH.current = h;
+            contentHSV.set(h);
+            reportFits();
             if (follow && atEnd.current) list.current?.scrollToEnd({ animated: true });
             if (!restored.current && restoreY && h > restoreY) {
               restored.current = true;
@@ -147,6 +211,7 @@ export const GemView = memo(
               refreshing={refreshing}
               onRefresh={onRefresh}
               enabled={canRefresh}
+              progressViewOffset={insets.top} // clear the status bar fill sitting above the list
               colors={[t.accent]} // the spinning arc: theme accent (Material You / site colours)
               progressBackgroundColor={t.chrome} // its disc: the navigator's surface colour
             />
@@ -241,7 +306,7 @@ const GemLine = memo(function GemLine({ line, index, ctx }: { line: Line; index:
       const h = HEADINGS[line.level];
       return (
         <Text
-          onLongPress={ctx.onSelectText}
+          onLongPress={() => ctx.onSelectText?.(index)}
           accessibilityRole="header"
           style={{
             color: line.level === 3 ? t.accent : t.fg,
@@ -262,7 +327,7 @@ const GemLine = memo(function GemLine({ line, index, ctx }: { line: Line; index:
       return (
         <View style={styles.listRow}>
           <Text style={[body, { color: t.accent }]}>•</Text>
-          <Text onLongPress={ctx.onSelectText} style={[body, styles.flex]}>
+          <Text onLongPress={() => ctx.onSelectText?.(index)} style={[body, styles.flex]}>
             {hi(line.text)}
           </Text>
         </View>
@@ -270,7 +335,7 @@ const GemLine = memo(function GemLine({ line, index, ctx }: { line: Line; index:
     case 'quote':
       return (
         <View style={[styles.quote, { borderColor: t.accent }]}>
-          <Text onLongPress={ctx.onSelectText} style={[body, { color: t.muted }]}>
+          <Text onLongPress={() => ctx.onSelectText?.(index)} style={[body, { color: t.muted }]}>
             {hi(line.text)}
           </Text>
         </View>
@@ -285,7 +350,7 @@ const GemLine = memo(function GemLine({ line, index, ctx }: { line: Line; index:
           )}
           <PreScroll style={[styles.preBox, { backgroundColor: t.surface }]} label={line.alt || undefined}>
             <Text
-              onLongPress={ctx.onSelectText}
+              onLongPress={() => ctx.onSelectText?.(index)}
               style={[styles.pre, { color: t.fg, fontSize: 13 * s, lineHeight: Math.round(13 * s * 1.3) }]}
             >
               {hasAnsi(line.text) ? <Ansi text={line.text} t={t} /> : hi(line.text)}
@@ -336,7 +401,7 @@ const GemLine = memo(function GemLine({ line, index, ctx }: { line: Line; index:
       );
     default:
       return (
-        <Text onLongPress={ctx.onSelectText} style={body}>
+        <Text onLongPress={() => ctx.onSelectText?.(index)} style={body}>
           {hasAnsi(line.text) ? <Ansi text={line.text} t={t} /> : hi(line.text)}
         </Text>
       );
@@ -377,27 +442,30 @@ function LinkLine({
     );
   }
   const scheme = href.split(':')[0].toLowerCase();
-  const smol = scheme === 'gemini' || scheme === 'gopher' || scheme === 'finger'; // opens in Joon
+  const smol =
+    scheme === 'gemini' || scheme === 'titan' || scheme === 'gopher' || scheme === 'gophers' || scheme === 'finger'; // opens in Joon
   const host = smol ? displayUrl(href).host : '';
   const otherCapsule = smol && host !== ctx.pageHost;
   const visited = ctx.visited.has(visitKey(href));
   const leading = t.emojiLinkIcons ? splitLeadingEmoji(line.label) : null;
   const label = leading ? leading.rest : line.label;
   const icon: LinkIcon =
-    scheme === 'gopher'
+    scheme === 'gopher' || scheme === 'gophers'
       ? gopherIcon(href)
       : scheme === 'finger'
         ? { set: 'mci', name: 'hand-pointing-right' } // finger: an actual pointing finger
         : {
             set: 'ion',
             name:
-              scheme === 'gemini'
-                ? otherCapsule
-                  ? 'planet-outline'
-                  : 'arrow-forward'
-                : scheme === 'mailto'
-                  ? 'mail-outline'
-                  : 'globe-outline',
+              scheme === 'titan'
+                ? 'cloud-upload-outline'
+                : scheme === 'gemini'
+                  ? otherCapsule
+                    ? 'planet-outline'
+                    : 'arrow-forward'
+                  : scheme === 'mailto'
+                    ? 'mail-outline'
+                    : 'globe-outline',
           };
 
   return (
@@ -470,7 +538,7 @@ type LinkIcon =
  * A menu is a gopherhole, so it gets a hole; other items keep what they are.
  */
 function gopherIcon(href: string): LinkIcon {
-  const type = href.replace(/^gopher:\/\/[^/]*\/?/, '').charAt(0) || '1';
+  const type = href.replace(/^gophers?:\/\/[^/]*\/?/, '').charAt(0) || '1';
   switch (type) {
     case '1':
       return { set: 'mci', name: 'tunnel-outline' }; // a gopherhole (menu)

@@ -1,62 +1,142 @@
-import { useMemo, useRef, type ComponentRef, type ReactNode } from 'react';
-import { ScrollView, StyleSheet, Text, type ViewStyle } from 'react-native';
+import * as Clipboard from 'expo-clipboard';
+import { useEffect, useMemo, useRef, type ComponentRef, type ReactNode } from 'react';
+import { findNodeHandle, ScrollView, StyleSheet, Text, TextInput, type ViewStyle } from 'react-native';
+import GeminiSocket from '../../modules/gemini-socket';
 import { hasAnsi, parseAnsi } from '../ansi';
 import { MONO, MONO_BOLD } from '../fonts';
 import type { Line } from '../gemtext';
 import { useBarOverride, type Theme } from '../theme';
-import { EmojiText } from './m3';
+import { EmojiText, emojiTextLength } from './m3';
 
 /**
- * Select-text mode: the whole page as ONE selectable native text view, so Android's
- * selection can run across paragraphs, headings, lists, links and preformatted text.
- * (The normal page renders each line separately for speed, and Android can't select
- * across separate text views.) Same type scale and colours as the page, so switching
- * is barely visible.
+ * Select-text mode: the whole page as ONE selectable native text input (keyboard
+ * suppressed), so Android's selection can run across paragraphs, headings, lists,
+ * links and preformatted text, pre-selects the long-pressed line, and exits cleanly
+ * as soon as the user copies or cuts.
  */
 export function SelectView({
   lines,
   t,
   initialY,
+  initialLine,
   contentStyle,
+  onDone,
 }: {
   lines: Line[];
   t: Theme;
   initialY: number;
+  initialLine?: number;
   contentStyle: ViewStyle;
+  onDone: () => void;
 }) {
   const scroll = useRef<ComponentRef<typeof ScrollView>>(null);
+  const input = useRef<ComponentRef<typeof TextInput>>(null);
   // A different surface (the navigator's tint) says "you're in a mode", edge to edge.
   useBarOverride(t.chrome, t.dark);
   const placed = useRef(false);
-  const spans = useMemo(() => toSpans(lines, t), [lines, t]);
+  const selected = useRef(false);
+  const appliedFocus = useRef(false);
+  const { spans, range } = useMemo(() => toSpans(lines, t, initialLine), [lines, t, initialLine]);
+
+  // Any copy or cut puts new data on the clipboard: return straight to rendered mode.
+  useEffect(() => {
+    const sub = Clipboard.addClipboardListener(onDone);
+    return () => sub.remove();
+  }, [onDone]);
+
+  // Pre-select the long-pressed line once scrolled into place, without summoning the
+  // keyboard. On Android, programmatic setSelection() alone paints a highlight with NO
+  // drag handles and NO Copy/Paste/Share toolbar, so only pre-select when the native
+  // helper is available (release builds). In Expo Go, leave the page ready for a clean
+  // native long-press instead of showing a dead highlight.
+  const applyInitialSelection = () => {
+    if (selected.current || !range || !GeminiSocket?.showSelectionHandles) return;
+    const tag = findNodeHandle(input.current);
+    if (!tag) return;
+    selected.current = true;
+    appliedFocus.current = true;
+    input.current?.focus();
+    GeminiSocket.showSelectionHandles(tag, range.start, range.end);
+  };
+  useEffect(() => {
+    if (!range || !GeminiSocket?.showSelectionHandles) return;
+    // Fallback if content height never reaches initialY (e.g. shorter layout after reflow).
+    const timer = setTimeout(() => {
+      if (!placed.current) {
+        placed.current = true;
+        if (initialY) scroll.current?.scrollTo({ y: initialY, animated: false });
+      }
+      applyInitialSelection();
+    }, 250);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [range]);
+
   return (
     <ScrollView
       ref={scroll}
       style={{ backgroundColor: t.chrome }}
       contentContainerStyle={[styles.content, contentStyle]}
+      keyboardShouldPersistTaps="handled"
       // Land where the page was (the layout matches closely, so this is very near).
       onContentSizeChange={(_, h) => {
-        if (placed.current || !initialY || h < initialY) return;
-        placed.current = true;
-        scroll.current?.scrollTo({ y: initialY, animated: false });
+        if (!placed.current && (!initialY || h >= initialY)) {
+          placed.current = true;
+          if (initialY) scroll.current?.scrollTo({ y: initialY, animated: false });
+          requestAnimationFrame(applyInitialSelection);
+        }
       }}
     >
-      <Text selectable style={{ color: t.fg, fontSize: 16 * t.scale, lineHeight: 24 * t.scale }}>
+      <TextInput
+        ref={input}
+        multiline
+        scrollEnabled={false}
+        showSoftInputOnFocus={false}
+        // Keep Android's cursor controller enabled (caretHidden disables selection
+        // handles too); a transparent cursor keeps the idle caret hidden instead.
+        cursorColor="transparent"
+        selectionHandleColor={t.accent}
+        disableFullscreenUI
+        selectionColor={t.accentSoft}
+        textAlignVertical="top"
+        onFocus={() => {
+          if (!range || appliedFocus.current || !GeminiSocket?.showSelectionHandles) return;
+          const tag = findNodeHandle(input.current);
+          if (!tag) return;
+          appliedFocus.current = true;
+          GeminiSocket.showSelectionHandles(tag, range.start, range.end);
+        }}
+        style={[styles.input, { color: t.fg, fontSize: 16 * t.scale, lineHeight: 24 * t.scale }]}
+      >
         {spans}
-      </Text>
+      </TextInput>
     </ScrollView>
   );
 }
 
 const HEADINGS = { 1: [28, 36, '400'], 2: [22, 28, '500'], 3: [16, 24, '500'] } as const;
 
-function toSpans(lines: Line[], t: Theme): ReactNode[] {
+function toSpans(
+  lines: Line[],
+  t: Theme,
+  targetLine?: number,
+): { spans: ReactNode[]; range: { start: number; end: number } | null } {
   const s = t.scale;
+  const mono = t.monochromeEmoji;
+  const len = (text: string) => emojiTextLength(text, mono);
   const out: ReactNode[] = [];
+  let cursor = 0;
+  let range: { start: number; end: number } | null = null;
+  const mark = (lineIndex: number, start: number, text: string) => {
+    const end = start + len(text);
+    if (lineIndex === targetLine && text.trim().length > 0 && end > start) range = { start, end };
+    return end;
+  };
   lines.forEach((line, i) => {
     switch (line.kind) {
       case 'heading': {
         const [size, lh, weight] = HEADINGS[line.level];
+        const prefix = i > 0 ? '\n' : '';
         out.push(
           <Text
             key={i}
@@ -67,71 +147,85 @@ function toSpans(lines: Line[], t: Theme): ReactNode[] {
               color: line.level === 3 ? t.accent : t.fg,
             }}
           >
-            {i > 0 ? '\n' : ''}
-            <EmojiText text={line.text} monochrome={t.monochromeEmoji} />
+            {prefix}
+            <EmojiText text={line.text} monochrome={mono} />
             {'\n'}
           </Text>,
         );
+        cursor = mark(i, cursor + prefix.length, line.text) + 1;
         break;
       }
-      case 'text':
+      case 'text': {
+        const body = hasAnsi(line.text) ? plainAnsi(line.text) : line.text;
         out.push(
           <Text key={i}>
-            <EmojiText text={hasAnsi(line.text) ? plainAnsi(line.text) : line.text} monochrome={t.monochromeEmoji} />
+            <EmojiText text={body} monochrome={mono} />
             {'\n'}
           </Text>,
         );
+        cursor = mark(i, cursor, body) + 1;
         break;
+      }
       case 'list':
         out.push(
           <Text key={i}>
             <Text style={{ color: t.accent }}>{'•  '}</Text>
-            <EmojiText text={line.text} monochrome={t.monochromeEmoji} />
+            <EmojiText text={line.text} monochrome={mono} />
             {'\n'}
           </Text>,
         );
+        cursor = mark(i, cursor + 3, line.text) + 1;
         break;
       case 'quote':
         out.push(
           <Text key={i} style={{ color: t.muted, fontStyle: 'italic' }}>
-            <EmojiText text={line.text} monochrome={t.monochromeEmoji} />
+            <EmojiText text={line.text} monochrome={mono} />
             {'\n'}
           </Text>,
         );
+        cursor = mark(i, cursor, line.text) + 1;
         break;
       case 'link': // the label only: a capsule that wrote link text meant that text
         out.push(
           <Text key={i}>
             <Text style={{ color: t.accent, fontWeight: '500' }}>
-              <EmojiText text={line.label} monochrome={t.monochromeEmoji} />
+              <EmojiText text={line.label} monochrome={mono} />
             </Text>
             {'\n'}
           </Text>,
         );
+        cursor = mark(i, cursor, line.label) + 1;
         break;
-      case 'pre':
+      case 'pre': {
+        const plain = hasAnsi(line.text) ? plainAnsi(line.text) : line.text;
         out.push(
           <Text key={i} style={{ fontFamily: MONO, fontSize: 13 * s, lineHeight: Math.round(13 * s * 1.3) }}>
             {'\n'}
-            {hasAnsi(line.text) ? ansiSpans(line.text, t) : <EmojiText text={line.text} monochrome={t.monochromeEmoji} />}
+            {hasAnsi(line.text) ? ansiSpans(line.text, t) : <EmojiText text={line.text} monochrome={mono} />}
             {'\n\n'}
           </Text>,
         );
+        cursor = mark(i, cursor + 1, plain) + 2;
         break;
+      }
       case 'image':
       case 'audio':
-      case 'file':
+      case 'file': {
+        const label = `[${line.kind}]`;
         out.push(
           <Text key={i} style={{ color: t.muted }}>
-            [{line.kind}]{'\n'}
+            {label}
+            {'\n'}
           </Text>,
         );
+        cursor += label.length + 1;
         break;
+      }
       default:
         break; // notice, welcome: not page content
     }
   });
-  return out;
+  return { spans: out, range };
 }
 
 const plainAnsi = (text: string) =>
@@ -156,4 +250,5 @@ function ansiSpans(text: string, t: Theme): ReactNode[] {
 
 const styles = StyleSheet.create({
   content: { paddingHorizontal: 20 },
+  input: { padding: 0, margin: 0, backgroundColor: 'transparent' },
 });

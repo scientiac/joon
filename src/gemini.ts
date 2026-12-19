@@ -179,8 +179,14 @@ export async function fetchGemini(
     const status = Number(m[1]);
     const meta = m[2];
     if (status >= 30 && status < 40) {
+      const next = requestUrl(resolveUrl(meta, current));
+      // Capsules redirect to titan:// to ask for an upload (e.g. BBS comment forms).
+      // Hand it back so the navigator opens the Titan composer instead of GETting it.
+      if (next.startsWith('titan://')) {
+        return { url: next, status, meta, body: '', redirects: [...redirects, current] };
+      }
       redirects.push(current);
-      current = requestUrl(resolveUrl(meta, current));
+      current = next;
       continue;
     }
     return { url: current, status, meta, body, bodyBase64, redirects: redirects.length ? redirects : undefined };

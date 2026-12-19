@@ -13,7 +13,6 @@ export type Settings = {
   monochromeEmoji: boolean; // render emojis on pages with Google's monochrome Noto Emoji
   emojiLinkIcons: boolean; // use a leading emoji as the link icon instead of repeating it
   newTabHome: boolean; // new tabs open the home capsule instead of the empty page
-  selectHint: boolean; // show the "Text selection" toast when entering select mode
   searchEngines: string[]; // gemini:// URLs that take the query after "?"
   searchEngine: string; // the one in use
   engineDefaults: number; // which default search engines this install has been given (see migrate)
@@ -31,7 +30,6 @@ export const DEFAULTS: Settings = {
   monochromeEmoji: true,
   emojiLinkIcons: true,
   newTabHome: false,
-  selectHint: true,
   searchEngines: [KENNEDY, MYSH],
   searchEngine: KENNEDY,
   engineDefaults: 2,

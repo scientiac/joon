@@ -282,11 +282,13 @@ const progressStyles = StyleSheet.create({
   segment: { height: 4, borderRadius: 2 },
 });
 
-/** Dedicated icon per protocol (Gemini, Gopher, Finger), matching link icons in pages. */
+/** Dedicated icon per protocol (Gemini, Titan, Gopher, Gophers, Finger), matching link icons in pages. */
 export function SchemeIcon({ url, size, color }: { url: string; size: number; color: Color }) {
   const scheme = url.split(':')[0].toLowerCase();
-  if (scheme === 'gopher') return <MaterialCommunityIcons name="tunnel-outline" size={size} color={color} />;
+  if (scheme === 'gopher' || scheme === 'gophers')
+    return <MaterialCommunityIcons name="tunnel-outline" size={size} color={color} />;
   if (scheme === 'finger') return <MaterialCommunityIcons name="hand-pointing-right" size={size} color={color} />;
+  if (scheme === 'titan') return <Ionicons name="cloud-upload-outline" size={size} color={color} />;
   return <Ionicons name={scheme === 'gemini' ? 'planet-outline' : 'globe-outline'} size={size} color={color} />;
 }
 
@@ -338,4 +340,16 @@ export function EmojiText({ text, monochrome }: { text: string; monochrome: bool
   if (!parts.length) return <>{text}</>;
   if (from < text.length) parts.push(text.slice(from));
   return <>{parts}</>;
+}
+
+/** UTF-16 length of `text` as rendered by `EmojiText` (accounts for stripped FE0E/FE0F). */
+export function emojiTextLength(text: string, monochrome: boolean): number {
+  if (!monochrome) return text.length;
+  let removed = 0;
+  EMOJI_RE.lastIndex = 0;
+  for (let m = EMOJI_RE.exec(text); m; m = EMOJI_RE.exec(text)) {
+    const stripped = m[0].replace(/[\uFE0E\uFE0F]/g, '');
+    removed += m[0].length - stripped.length;
+  }
+  return text.length - removed;
 }

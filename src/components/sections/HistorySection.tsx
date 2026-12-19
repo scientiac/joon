@@ -9,6 +9,15 @@ import { displayUrl, isInternal } from '../../url';
 import { SectionHeader } from './SectionHeader';
 import { EmojiText, RETAIN, SchemeIcon } from '../m3';
 
+export type ReloadInterval = 0 | 15 | 30 | 60 | 300 | 600;
+export const RELOAD_CYCLE: ReloadInterval[] = [0, 15, 30, 60, 300, 600];
+
+function reloadLabel(seconds: ReloadInterval): string {
+  if (!seconds) return 'Auto-reload';
+  if (seconds < 60) return `Reload ${seconds}s`;
+  return `Reload ${seconds / 60}m`;
+}
+
 type Props = {
   t: Theme;
   items: Visit[];
@@ -26,6 +35,9 @@ type Props = {
   onFind: () => void;
   onSelectText: () => void;
   onNewTab: () => void;
+  isStream: boolean;
+  reloadInterval: ReloadInterval;
+  onCycleReload: () => void;
 };
 
 type Entry = { url: string; title: string; kind: 'visit' | 'bookmark' };
@@ -99,6 +111,15 @@ export function HistorySection(props: Props) {
           {!isInternal(current) && (
             // The system share sheet, with the page's address.
             <Chip t={t} icon="share-outline" label="Share" onPress={() => Share.share({ message: current })} />
+          )}
+          {!isInternal(current) && !props.isStream && (
+            <Chip
+              t={t}
+              icon={props.reloadInterval ? 'refresh' : 'refresh-outline'}
+              label={reloadLabel(props.reloadInterval)}
+              active={props.reloadInterval > 0}
+              onPress={props.onCycleReload}
+            />
           )}
           <Chip t={t} icon="search-outline" label="Find in page" onPress={props.onFind} />
           <Chip t={t} icon="text-outline" label="Select text" onPress={props.onSelectText} />

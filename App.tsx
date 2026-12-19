@@ -36,15 +36,16 @@ import { GemView, type FileLine, type Find } from './src/components/GemView';
 import { LinkMenu, type LinkTarget } from './src/components/LinkMenu';
 import { SelectView } from './src/components/SelectView';
 import { ImageViewer, type MediaState } from './src/components/media';
-import { COLLAPSED, Navigator, PHASE_MS, type Section, type Toast } from './src/components/Navigator';
+import { COLLAPSED, Navigator, PHASE_MS, type Section, type SiteHome, type Toast } from './src/components/Navigator';
 import { splitLeadingEmoji } from './src/components/m3';
 import { describeError, describeStatus, unsupportedProtocol } from './src/errors';
+import { RELOAD_CYCLE, type ReloadInterval } from './src/components/sections/HistorySection';
 import type { InputRequest } from './src/components/sections/InputSection';
 import type { TabInfo } from './src/components/sections/TabsSection';
 import type { CertWarning } from './src/components/sections/TrustSection';
 import { hasAnsi } from './src/ansi';
 import { useBookmarks } from './src/bookmarks';
-import { fetchAny, GOPHER_MENU, isBrowsable, parseGopherMenu } from './src/protocols';
+import { fetchAny, fetchMedia, GOPHER_MENU, isBrowsable, parseGopherMenu } from './src/protocols';
 import { CertChanged, trustCert } from './src/tofu';
 import { fontAssets } from './src/fonts';
 import { addressTarget, fetchGemini, resolveUrl, transport, type GeminiResponse } from './src/gemini';
@@ -66,11 +67,24 @@ import {
 import { dataUri, isDownloadable, mediaKindOf } from './src/media';
 import { ago, getCached, pinCached, putCached } from './src/pageCache';
 import { saveDownload } from './src/downloads';
-import { displayUrl, fileName, isInternal, WELCOME_URL, withoutQuery } from './src/url';
+import { siteRoot } from './src/siteColors';
+import { displayUrl, fileName, isInternal, parse, visitKey, WELCOME_URL, withoutQuery } from './src/url';
+import {
+  companionGeminiUrl,
+  defaultTitanMime,
+  isTitanUrl,
+  parseTitanUrl,
+  titanUpload,
+  utf8ToBase64,
+  type TitanDraft,
+  type TitanTarget,
+} from './src/titan';
+import { titanSiteKey, TitanTokensProvider, useTitanTokens } from './src/titanTokens';
 
 const EASE_OUT = Easing.bezier(0.23, 1, 0.32, 1);
 const EASE_PAGE = Easing.bezier(0.32, 0.72, 0, 1); // page-turn: quick start, long gentle settle
 const COLLAPSE_MS = 260;
+const STREAM_BOTTOM = 16; // breathing room above the stream viewport (which ends at the navigator's top edge)
 const READ_MAX = 720; // dp: the widest a page's text column gets (landscape, tablets)
 const SPLIT_MIN = 680; // dp of screen width from which two tabs can sit side by side
 const GUTTER = 16; // the divider between split panes
@@ -116,6 +130,8 @@ type TabState = {
   forward: Entry[];
   scrollY: number;
 };
+type PinnedInputs = Record<string, InputRequest>;
+const AUTO_RELOAD_KEY = 'joon.auto-reload.v1';
 const SESSION_KEY = 'joon.session.v2';
 type SavedEntry = { url: string; scrollY: number };
 type SavedTab = { id: number; url: string; title: string; scrollY: number; back: SavedEntry[]; forward: SavedEntry[] };
@@ -146,7 +162,9 @@ export default function App() {
         <SettingsProvider>
           <ThemeProvider>
             <IdentitiesProvider>
-              <Gate />
+              <TitanTokensProvider>
+                <Gate />
+              </TitanTokensProvider>
             </IdentitiesProvider>
           </ThemeProvider>
         </SettingsProvider>
@@ -207,7 +225,7 @@ function linesFor(page: Page | null): Line[] {
     return [{ kind: 'heading', level: 2, text: title }, ...(detail ? [{ kind: 'quote' as const, text: detail }] : [])];
   }
   const mime = meta.toLowerCase();
-  if (mime === GOPHER_MENU) return parseGopherMenu(body);
+  if (mime === GOPHER_MENU) return parseGopherMenu(body, page.url);
   if (mime === '' || mime.startsWith('text/gemini')) {
     return parseGemtext(body).map((l) => (l.kind === 'link' ? { ...l, href: resolveUrl(l.url, page.url) } : l));
   }
@@ -223,7 +241,7 @@ function linesFor(page: Page | null): Line[] {
 
 function Browser({ home }: { home: string }) {
   const t = useTheme();
-  const { settings, update: updateSettings } = useSettings();
+  const { settings } = useSettings();
   // New tabs open the empty page (address field ready to type in), or the home
   // capsule with the navigator left closed when "Open home in new tabs" is on.
   const newTabUrl = settings.newTabHome && settings.home ? settings.home : WELCOME_URL;
@@ -232,6 +250,7 @@ function Browser({ home }: { home: string }) {
   const { items: visits, visited, add: addVisit, clear: clearVisits } = useHistory();
   const identities = useIdentities();
   const { clientCertFor } = identities;
+  const titanTokens = useTitanTokens();
   const [back, setBack] = useState<Entry[]>([]);
   const [forward, setForward] = useState<Entry[]>([]);
   const [page, setPage] = useState<Page | null>(null);
@@ -240,7 +259,38 @@ function Browser({ home }: { home: string }) {
   const [loadingUrl, setLoadingUrl] = useState<string | null>(home);
   const [refreshing, setRefreshing] = useState(false);
   const [input, setInput] = useState<InputRequest | null>(null);
+  const [pinnedInputs, setPinnedInputs] = useState<PinnedInputs>({});
+  const [autoReloads, setAutoReloads] = useState<Record<string, ReloadInterval>>({});
+  const [pendingReload, setPendingReload] = useState(false);
+  const [inputSending, setInputSending] = useState(false);
+  const [titanTarget, setTitanTarget] = useState<TitanTarget | null>(null);
+  const [titanDraft, setTitanDraft] = useState<TitanDraft | null>(null);
+  const [titanSending, setTitanSending] = useState(false);
+  const [titanLoadingExisting, setTitanLoadingExisting] = useState(false);
+  const [titanPrefetchError, setTitanPrefetchError] = useState<string | null>(null);
+  const titanDraftsRef = useRef<Map<string, TitanDraft>>(new Map());
+  const titanTargetRef = useRef<TitanTarget | null>(null);
+  titanTargetRef.current = titanTarget;
+  const titanFetchSeqRef = useRef(0);
+  const titanTextEditedRef = useRef(false);
+  const [appActive, setAppActive] = useState(AppState.currentState === 'active');
+  const draftsRef = useRef<Map<string, string>>(new Map());
+  const inputFocusedRef = useRef(false);
+  const inputRef = useRef<InputRequest | null>(null);
+  inputRef.current = input;
+  const pinnedInputsRef = useRef<PinnedInputs>({});
+  pinnedInputsRef.current = pinnedInputs;
+  const loadingUrlRef = useRef<string | null>(null);
+  loadingUrlRef.current = loadingUrl;
+  const pendingReloadRef = useRef(false);
+  pendingReloadRef.current = pendingReload;
+  const silentReloadRef = useRef<() => void>(() => {});
   const [certRequest, setCertRequest] = useState<CertRequest | null>(null);
+  useEffect(() => {
+    AsyncStorage.getItem(AUTO_RELOAD_KEY)
+      .then((raw) => raw && setAutoReloads(JSON.parse(raw)))
+      .catch(() => {});
+  }, []);
   const [media, setMedia] = useState<Record<string, MediaState>>({});
   // Media loaded on this page, kept when a card is put away so reopening it is instant.
   // Cleared when the page changes.
@@ -252,13 +302,15 @@ function Browser({ home }: { home: string }) {
   const [certWarning, setCertWarning] = useState<CertWarning | null>(null);
   const [menu, setMenu] = useState<LinkTarget | null>(null);
   // Select-text mode: the page as one selectable text (see SelectView); null = off.
-  const [selectAt, setSelectAt] = useState<number | null>(null);
+  const [selectAt, setSelectAt] = useState<{ y: number; line?: number } | null>(null);
   const [findQuery, setFindQuery] = useState('');
   const [findIndex, setFindIndex] = useState(0);
   const [tabs, setTabs] = useState<TabState[]>([
     { id: 1, url: home, title: '', page: null, back: [], forward: [], scrollY: 0 },
   ]);
   const [activeTab, setActiveTab] = useState(1);
+  const activeTabRef = useRef(activeTab);
+  activeTabRef.current = activeTab;
   const nextTabId = useRef(2);
   const bookmarks = useBookmarks();
   // A toast also brings the navigator back if it was tucked away while reading.
@@ -272,7 +324,6 @@ function Browser({ home }: { home: string }) {
   const canSplitRef = useRef(false); // wide enough for split view (set where the layout is known)
   const openLiveRef = useRef<(url: string) => void>(() => {});
   const streamVersion = useStreamVersion(); // live streams re-render their page as text arrives
-  const neighbourPagesRef = useRef<Record<string, Page>>({});
   const openRef = useRef(false);
   openRef.current = open;
   const sectionRef = useRef<Section>('none');
@@ -286,6 +337,9 @@ function Browser({ home }: { home: string }) {
   // Navigator visibility while reading, driven by scroll on the UI thread.
   const hidden = useSharedValue(0);
   const hiddenTarget = useSharedValue(0);
+  const atEnd = useSharedValue(0);
+  const atEndTarget = useSharedValue(0);
+  const pageFits = useRef(false);
   const lastY = useSharedValue(0);
   // Tucking away while reading is only for the collapsed circle: while the navigator
   // is open (find, history, a request…) page scrolls must never hide it.
@@ -317,6 +371,14 @@ function Browser({ home }: { home: string }) {
         hiddenTarget.set(next);
         hidden.set(withTiming(next, { duration: 220, easing: EASE_OUT, reduceMotion: ReduceMotion.System }));
       }
+      // At the bottom of a page (or when it fits on one screen), show the capsule's home.
+      let end = atEndTarget.get();
+      if (nearEnd) end = 1;
+      else if (y + e.layoutMeasurement.height < e.contentSize.height - 96) end = 0;
+      if (end !== atEndTarget.get()) {
+        atEndTarget.set(end);
+        atEnd.set(end);
+      }
     },
   });
 
@@ -346,6 +408,20 @@ function Browser({ home }: { home: string }) {
             setBack((b) => [...b, { url: current.url, page: current, scrollY }]);
             setForward([]); // a new page ends the forward trail, like any browser
           }
+          if (current && siteRoot(current.url) !== siteRoot(next.url)) {
+            setPendingReload(false);
+            pendingReloadRef.current = false;
+            const nextPinned = !isInternal(next.url) ? pinnedInputsRef.current[siteRoot(next.url)] : undefined;
+            if (nextPinned) {
+              setInput(nextPinned);
+              setSection('input');
+              setOpen(true);
+            } else if (inputRef.current && pinnedInputsRef.current[siteRoot(inputRef.current.url)]) {
+              setInput(null);
+              setSection('none');
+              setOpen(false);
+            }
+          }
           if (mode === 'reload' && next.restoreY === undefined) next = { ...next, restoreY: scrollY }; // stay put
           // Keep the current page on screen until the new one reports it's drawn
           // (tab slides already show the new page beside it, so they skip this).
@@ -354,6 +430,9 @@ function Browser({ home }: { home: string }) {
           setMedia({});
           mediaCache.current = {}; // a new page: its media start afresh
           lastY.set(next.restoreY ?? 0);
+          pageFits.current = false;
+          atEndTarget.set(0);
+          atEnd.set(0);
           showNav();
         },
         instant,
@@ -362,11 +441,17 @@ function Browser({ home }: { home: string }) {
     [lastY, showNav, enterSite],
   );
 
+  const openTitanRef = useRef<(url: string) => void>(() => {});
   const load = useCallback(
-    async (url: string, mode: LoadMode = 'push', instant?: boolean, from?: string[]) => {
+    async (url: string, mode: LoadMode = 'push', instant?: boolean, from?: string[], restoreY?: number) => {
+      if (isTitanUrl(url)) {
+        openTitanRef.current(url);
+        return;
+      }
       const id = ++reqId.current;
       if (isInternal(url)) {
         // Built-in pages (the welcome page) render locally: no request.
+        loadingUrlRef.current = null;
         setLoadingUrl(null);
         setInput(null);
         setCertRequest(null);
@@ -375,6 +460,7 @@ function Browser({ home }: { home: string }) {
         setRefreshing(false);
         return;
       }
+      loadingUrlRef.current = url;
       setLoadingUrl(url);
       setInput(null);
       setCertRequest(null);
@@ -410,8 +496,21 @@ function Browser({ home }: { home: string }) {
         if (id !== reqId.current) return;
         settled();
         // Requests keep the current page on screen and ask inside the navigator.
-        if (res.status >= 10 && res.status < 20) {
-          setInput({ url: res.url, status: res.status, meta: res.meta });
+        if (res.status >= 30 && res.status < 40 && isTitanUrl(res.url)) {
+          openTitanRef.current(res.url);
+        } else if (res.status >= 10 && res.status < 20) {
+          const nextInput: InputRequest = { url: res.url, status: res.status, meta: res.meta };
+          const site = siteRoot(res.url);
+          setInput(nextInput);
+          if (res.status === 10 && pinnedInputsRef.current[site]) {
+            setPinnedInputs((p) => ({ ...p, [site]: nextInput }));
+          } else if (res.status === 11 && pinnedInputsRef.current[site]) {
+            setPinnedInputs((p) => {
+              const next = { ...p };
+              delete next[site];
+              return next;
+            });
+          }
           openSection('input');
         } else if (res.status >= 60 && res.status < 70) {
           setCertRequest({
@@ -425,7 +524,7 @@ function Browser({ home }: { home: string }) {
           // A failure on top of a page: say so in a toast and keep the page.
           setToast({ id, url, ...describeStatus(res.status, res.meta), full: `${res.status} ${res.meta}`.trim() });
         } else {
-          show({ id, url: res.url, state: 'done', res }, mode, instant);
+          show({ id, url: res.url, state: 'done', res, restoreY }, mode, instant);
           putCached(res);
           if (res.status >= 20 && res.status < 30) {
             if (closeOnSuccess.current) {
@@ -450,6 +549,7 @@ function Browser({ home }: { home: string }) {
         if (offer) clearTimeout(offer);
         if (offeredFor.current === id) {
           // A stream timing out: the offer to open it live says it better than an error.
+          loadingUrlRef.current = null;
           setLoadingUrl(null);
           setRefreshing(false);
           return;
@@ -459,6 +559,7 @@ function Browser({ home }: { home: string }) {
           const { host, known, fingerprint, expires } = e;
           setCertWarning({ host, known, fingerprint, expires, url });
           openSection('trust');
+          loadingUrlRef.current = null;
           setLoadingUrl(null);
           setRefreshing(false);
           return;
@@ -471,7 +572,7 @@ function Browser({ home }: { home: string }) {
         if (id !== reqId.current) return;
         if (saved) {
           const res: GeminiResponse = { url: saved.url, status: saved.status, meta: saved.meta, body: saved.body };
-          show({ id, url, state: 'done', res, cached: { at: saved.at, offline: true } }, mode, instant);
+          show({ id, url, state: 'done', res, cached: { at: saved.at, offline: true }, restoreY }, mode, instant);
         } else if (pageRef.current) {
           // keep the page, explain in a toast (the full error is one tap away)
           setToast({ id, url, ...describeError(e, url), full: `${url}\n${String(e?.message ?? e)}` });
@@ -480,6 +581,7 @@ function Browser({ home }: { home: string }) {
         }
       }
       if (id === reqId.current) {
+        loadingUrlRef.current = null;
         setLoadingUrl(null);
         setRefreshing(false);
       }
@@ -490,13 +592,29 @@ function Browser({ home }: { home: string }) {
   const pageUrl = page?.url ?? home;
   const navUrl = loadingUrl ?? pageUrl;
 
-  const close = useCallback(() => {
+  const silentReload = useCallback(() => {
+    const current = pageRef.current;
+    if (!current || isInternal(current.url) || current.stream) return;
+    if (loadingUrlRef.current) return;
+    pendingReloadRef.current = false;
+    setPendingReload(false);
+    load(current.url, 'reload');
+  }, [load]);
+  silentReloadRef.current = silentReload;
+
+  const close = useCallback((flush: boolean = true) => {
     Keyboard.dismiss();
+    if (inputRef.current?.status === 11) {
+      draftsRef.current.delete(inputRef.current.url); // never keep sensitive input after closing
+    }
+    inputFocusedRef.current = false;
     setOpen(false);
     setSection('none');
-    setInput(null); // dismissing a request means "never mind"
+    const pageSite = pageRef.current && !isInternal(pageRef.current.url) ? siteRoot(pageRef.current.url) : null;
+    if (!pageSite || !pinnedInputsRef.current[pageSite]) setInput(null);
     setCertRequest(null);
     setCertWarning(null);
+    if (flush !== false && pendingReloadRef.current) silentReloadRef.current();
   }, []);
 
   /**
@@ -507,12 +625,28 @@ function Browser({ home }: { home: string }) {
     (action: () => void) => {
       const wasOpen = openRef.current;
       const hadSection = sectionRef.current !== 'none';
-      close();
+      close(false);
       if (wasOpen) setTimeout(action, hadSection ? PHASE_MS + COLLAPSE_MS : COLLAPSE_MS);
       else action();
     },
     [close],
   );
+
+  const openExternal = useCallback((target: string) => {
+    // Redirect to a supporting app/browser when installed; otherwise tell the user why.
+    Promise.resolve()
+      .then(() => Linking.openURL(target))
+      .catch(() => {
+        log.info(`unsupported scheme (no handler): ${target}`);
+        setToast({
+          id: Date.now(),
+          url: target,
+          icon: 'alert-circle-outline',
+          ...unsupportedProtocol(target),
+          full: target,
+        });
+      });
+  }, []);
 
   /** Image and audio links: tap to preview / play in place, tap again to put away (as Lagrange does). */
   const toggleMedia = useCallback(
@@ -534,7 +668,7 @@ function Browser({ home }: { home: string }) {
         // Bytes received so far drive the card's progress text (native transport only).
         const onProgress = (bytes: number) =>
           setMedia((m) => (m[url]?.state === 'loading' ? { ...m, [url]: { state: 'loading', bytes } } : m));
-        const res = await fetchAny(url, clientCertFor, onProgress);
+        const res = await fetchMedia(url, clientCertFor, onProgress);
         const mime = res.meta.toLowerCase();
         if (res.status >= 20 && res.status < 30 && res.bodyBase64 && mime.startsWith('image/')) {
           loaded({ state: 'image', uri: dataUri(res.bodyBase64!, res.meta) });
@@ -542,6 +676,17 @@ function Browser({ home }: { home: string }) {
           loaded({ state: 'audio', base64: res.bodyBase64!, mime: res.meta });
         } else if (res.status >= 20 && res.status < 30 && res.bodyBase64 && mime.startsWith('video/')) {
           loaded({ state: 'video', base64: res.bodyBase64!, mime: res.meta });
+        } else if (!isBrowsable(url)) {
+          if (res.status >= 40) {
+            const problem = describeStatus(res.status, res.meta);
+            setMedia((m) => ({
+              ...m,
+              [url]: { state: 'error', message: problem.detail ? `${problem.title}: ${problem.detail}` : problem.title },
+            }));
+          } else {
+            setMedia(({ [url]: _, ...rest }) => rest);
+            openExternal(url); // e.g. an https://...png link that returned HTML instead
+          }
         } else {
           setMedia(({ [url]: _, ...rest }) => rest);
           load(url); // not media after all (or a request): handle it like any link
@@ -557,34 +702,23 @@ function Browser({ home }: { home: string }) {
         setMedia((m) => ({ ...m, [url]: { state: 'error', message: String(e?.message ?? e) } }));
       }
     },
-    [media, clientCertFor, load, openSection],
+    [media, clientCertFor, load, openSection, openExternal],
   );
 
   const navigate = useCallback(
     (href: string) => {
       const target = resolveUrl(href, pageUrl);
-      if (!isBrowsable(target)) {
-        // Redirect to a supporting app/browser when installed; otherwise tell the user why.
-        Promise.resolve()
-          .then(() => Linking.openURL(target))
-          .catch(() => {
-            log.info(`unsupported scheme (no handler): ${target}`);
-            setToast({
-              id: Date.now(),
-              url: target,
-              icon: 'alert-circle-outline',
-              ...unsupportedProtocol(target),
-              full: target,
-            });
-          });
+      if (isTitanUrl(target)) {
+        openTitanRef.current(target);
         return;
       }
       // Read `open` from a ref: depending on it would re-render the whole page
       // every time the navigator opens, delaying the animation.
       if (mediaKindOf(target) && !openRef.current) return void toggleMedia(target);
+      if (!isBrowsable(target)) return openExternal(target);
       collapseThen(() => load(target));
     },
-    [pageUrl, load, collapseThen, toggleMedia],
+    [pageUrl, load, collapseThen, toggleMedia, openExternal],
   );
 
   const linkMenu = useCallback(
@@ -634,9 +768,18 @@ function Browser({ home }: { home: string }) {
       if (loaded?.state === 'audio' || loaded?.state === 'video')
         return saveBytes(fileName(href), loaded.base64, loaded.mime);
       try {
-        const res = await fetchAny(href, clientCertFor);
+        const res = await fetchMedia(href, clientCertFor);
         if (res.status >= 20 && res.status < 30 && res.bodyBase64)
           return saveBytes(fileName(href), res.bodyBase64, res.meta);
+        if (res.status >= 40) {
+          setToast({
+            id: Date.now(),
+            url: href,
+            ...describeStatus(res.status, res.meta),
+            full: `${res.status} ${res.meta}`.trim(),
+          });
+          return;
+        }
         setToast({
           id: Date.now(),
           url: href,
@@ -662,35 +805,27 @@ function Browser({ home }: { home: string }) {
     return saveBytes(url ? fileName(url) : `image.${mime.split('/')[1] ?? 'png'}`, base64, mime, true);
   }, [viewer, media, saveBytes]);
 
-  /** Show an entry without touching the stacks: from memory, else the page cache, else the network. */
+  /** Show an entry without touching the stacks: from memory, else the network (cache only if offline). */
   const openEntry = useCallback(
-    async (entry: Entry, instant?: boolean, keepId?: boolean) => {
+    (entry: Entry, instant?: boolean, keepId?: boolean) => {
       const id = ++reqId.current;
+      loadingUrlRef.current = null;
       setLoadingUrl(null);
       // keepId: split view's focus switch. The page is already on screen in its pane; the
       // same id keeps that pane's view mounted (no reload, no flash).
       if (entry.page)
         return show({ ...entry.page, id: keepId ? entry.page.id : id, restoreY: entry.scrollY }, 'back', instant);
-      const saved = await getCached(entry.url);
-      if (id !== reqId.current) return;
-      if (saved) {
-        const res: GeminiResponse = { url: saved.url, status: saved.status, meta: saved.meta, body: saved.body };
-        show({ id, url: saved.url, state: 'done', res, restoreY: entry.scrollY }, 'back', instant);
-        if (entry.url === settings.home) revalidateRef.current(entry.url, id); // home: refresh quietly
-        return;
-      }
-      load(entry.url, 'back', instant);
+      load(entry.url, 'back', instant, undefined, entry.scrollY || undefined);
     },
     [show, load],
   );
-
-  const revalidateRef = useRef<(url: string, id: number) => void>(() => {});
 
   const goBack = useCallback(() => {
     const entry = back[back.length - 1];
     const current = pageRef.current;
     if (!entry) return false;
     reqId.current++; // abandon anything in flight
+    loadingUrlRef.current = null;
     setLoadingUrl(null);
     setBack((b) => b.slice(0, -1));
     const scrollY = lastY.get();
@@ -705,6 +840,7 @@ function Browser({ home }: { home: string }) {
     if (!entry) return;
     collapseThen(() => {
       reqId.current++;
+      loadingUrlRef.current = null;
       setLoadingUrl(null);
       setForward((f) => f.slice(0, -1));
       const scrollY = lastY.get();
@@ -713,86 +849,36 @@ function Browser({ home }: { home: string }) {
     });
   }, [forward, lastY, collapseThen]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // The home capsule is visited over and over: it's pinned in memory, shown instantly
-  // from cache, then quietly refreshed. If the fresh copy differs, the page updates
-  // in place (same scroll position, no reload flash).
+  // Keep the home capsule pinned in memory so offline fallback is instant if connecting fails.
   useEffect(() => {
     if (settings.home) pinCached(settings.home);
   }, [settings.home]);
-  const revalidate = useCallback(
-    async (url: string, id: number) => {
-      try {
-        const fresh = await fetchAny(url, clientCertFor);
-        if (fresh.status < 20 || fresh.status >= 30) return;
-        putCached(fresh);
-        setPage((p) =>
-          p && p.id === id && p.state === 'done' && p.res.body !== fresh.body
-            ? { ...p, res: fresh, cached: undefined }
-            : p,
-        );
-      } catch {
-        // offline: the cached copy stays
-      }
-    },
-    [clientCertFor],
-  );
-  const openHome = useCallback(async () => {
-    const saved = isInternal(home) ? null : await getCached(home);
-    if (!saved) return load(home);
-    const id = ++reqId.current;
-    setLoadingUrl(null);
-    const res: GeminiResponse = { url: saved.url, status: saved.status, meta: saved.meta, body: saved.body };
-    show({ id, url: home, state: 'done', res }, 'push');
-    revalidate(home, id);
-  }, [home, load, show, revalidate]);
+  const openHome = useCallback(() => load(home), [home, load]);
   const goHome = useCallback(() => collapseThen(openHome), [collapseThen, openHome]);
-  revalidateRef.current = revalidate;
 
-  /** History opens the saved copy instantly when there is one (pull to refresh for a fresh one). */
-  const openFromHistory = useCallback(
-    async (url: string) => {
-      const saved = await getCached(url);
-      if (!saved) return navigate(url);
-      const res: GeminiResponse = { url: saved.url, status: saved.status, meta: saved.meta, body: saved.body };
-      collapseThen(() =>
-        show(
-          { id: ++reqId.current, url: saved.url, state: 'done', res, cached: { at: saved.at, offline: false } },
-          'push',
-        ),
-      );
-    },
-    [navigate, collapseThen, show],
-  );
+  /** History loads the latest page, falling back to cache only if connecting fails. */
+  const openFromHistory = useCallback((url: string) => navigate(url), [navigate]);
 
   /** Long-press on page text (or the navigator's Select text): select across the whole page. */
-  const enterSelect = useCallback(() => {
-    const y = lastY.get(); // read here, not during render
-    collapseThen(() => {
-      showNav(); // the ✓ (Done) must be visible
-      setSelectAt(y);
-      if (!settings.selectHint) return; // "Don't show again" was chosen
-      setToast({
-        id: Date.now(),
-        url: '',
-        kind: 'info',
-        icon: 'text-outline',
-        title: 'Text selection',
-        detail: 'Long-press to select. Tap ✓ when done.',
-        retry: false,
-        action: { label: "Don't show again", onPress: () => updateSettings({ selectHint: false }) },
-      });
-    });
-  }, [lastY, collapseThen, showNav, settings.selectHint, updateSettings]);
+  const enterSelect = useCallback(
+    (lineIndex?: number) => {
+      const y = lastY.get(); // read here, not during render
+      const line = typeof lineIndex === 'number' ? lineIndex : undefined;
+      collapseThen(() => setSelectAt({ y, line }));
+    },
+    [lastY, collapseThen],
+  );
   const exitSelect = useCallback(() => {
     setSelectAt(null);
-    setToast((current) => (current?.kind === 'info' ? null : current));
   }, []);
 
   /** Stop a slow load: abandon the request and keep the page you're on. */
   const stopLoading = useCallback(() => {
     reqId.current++;
+    loadingUrlRef.current = null;
     setLoadingUrl(null);
     setRefreshing(false);
+    setToast((current) => (current?.kind === 'offer' ? null : current));
   }, []);
 
   const reload = useCallback(async () => {
@@ -812,21 +898,26 @@ function Browser({ home }: { home: string }) {
   // back/forward history and scroll position, the visible page straight from the
   // page cache (no network wait). First launch loads home.
   useEffect(() => {
-    // Opened from a gemini://, gopher:// or finger:// link in another app: that link
-    // gets a new tab beside the restored session.
+    // Opened from a gemini://, titan://, gopher://, gophers:// or finger:// link in another app.
     const opened = Linking.getInitialURL()
-      .then((u) => (u && isBrowsable(u) ? u : null))
+      .then((u) => (u && (isBrowsable(u) || isTitanUrl(u)) ? u : null))
       .catch(() => null);
     Promise.all([AsyncStorage.getItem(SESSION_KEY), opened])
       .then(([raw, link]) => {
+        const titanLink = link && isTitanUrl(link) ? link : null;
+        const pageLink = titanLink ? null : link;
         const saved = raw ? (JSON.parse(raw) as { tabs: SavedTab[]; active: number }) : null;
-        if (!saved?.tabs?.length) return load(link ?? home);
-        const restored: TabState[] = saved.tabs.map((tab) => ({ ...tab, page: null }));
-        if (link) {
-          const id = Math.max(...restored.map((tab) => tab.id)) + 1;
-          restored.push({ id, url: link, title: '', scrollY: 0, back: [], forward: [], page: null });
+        if (!saved?.tabs?.length) {
+          load(pageLink ?? home);
+          if (titanLink) openTitanRef.current(titanLink);
+          return;
         }
-        const active = link
+        const restored: TabState[] = saved.tabs.map((tab) => ({ ...tab, page: null }));
+        if (pageLink) {
+          const id = Math.max(...restored.map((tab) => tab.id)) + 1;
+          restored.push({ id, url: pageLink, title: '', scrollY: 0, back: [], forward: [], page: null });
+        }
+        const active = pageLink
           ? restored[restored.length - 1]
           : (restored.find((tab) => tab.id === saved.active) ?? restored[0]);
         nextTabId.current = Math.max(...restored.map((tab) => tab.id)) + 1;
@@ -835,16 +926,17 @@ function Browser({ home }: { home: string }) {
         setBack(active.back);
         setForward(active.forward);
         openEntry({ url: active.url, scrollY: active.scrollY });
+        if (titanLink) openTitanRef.current(titanLink);
       })
       .catch(() => load(home));
     // Only on first mount; changing the home setting shouldn't navigate away.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Android back, in order: link menu, image viewer, then the navigator (back only
-  // folds it, never also goes back a page), then the previous page. Registered once
-  // and reading live values through a ref, so a press right after opening the
-  // navigator can't see stale "closed" state.
+  // Android back, in order: link menu, select mode, image viewer, navigator (back
+  // only folds it, never also goes back a page), an in-flight load (cancels without
+  // going back), then the previous page. Registered once and reading live values
+  // through refs, so a press right after a state change can't see stale state.
   // A back press arriving right after a touch closed the navigator belongs to that
   // same gesture (edge-swipe back starts as a touch): it's already handled.
   const touchClosedAt = useRef(0);
@@ -859,6 +951,7 @@ function Browser({ home }: { home: string }) {
     if (selectAt !== null) return (exitSelect(), true);
     if (viewer) return (setViewer(null), true);
     if (openRef.current || section !== 'none') return (close(), true);
+    if (loadingUrlRef.current) return (stopLoading(), true);
     return goBack();
   };
   useEffect(() => {
@@ -982,9 +1075,34 @@ function Browser({ home }: { home: string }) {
     sessionRef.current();
   }, [tabs, activeTab, page, back, forward]);
   useEffect(() => {
-    const sub = AppState.addEventListener('change', (state) => state !== 'active' && sessionRef.current());
+    const sub = AppState.addEventListener('change', (state) => {
+      setAppActive(state === 'active');
+      if (state !== 'active') sessionRef.current();
+    });
     return () => sub.remove();
   }, []);
+
+  // Per-site auto-reload (paused while backgrounded or on a stream).
+  // Never fires while Input is focused or has a non-empty draft: marks pendingReload instead.
+  const activePageUrl = page?.url;
+  const activeIsStream = !!page?.stream;
+  const activeSite = activePageUrl && !isInternal(activePageUrl) ? siteRoot(activePageUrl) : null;
+  const reloadInterval: ReloadInterval = activeSite ? (autoReloads[activeSite] ?? 0) : 0;
+  useEffect(() => {
+    if (!reloadInterval || !appActive || !activePageUrl || isInternal(activePageUrl) || activeIsStream) return;
+    const id = setInterval(() => {
+      if (loadingUrlRef.current) return;
+      const curInput = inputRef.current;
+      const hasDraft = curInput ? (draftsRef.current.get(curInput.url) ?? '').length > 0 : false;
+      if (inputFocusedRef.current || hasDraft) {
+        pendingReloadRef.current = true;
+        setPendingReload(true);
+        return;
+      }
+      silentReloadRef.current();
+    }, reloadInterval * 1000);
+    return () => clearInterval(id);
+  }, [reloadInterval, appActive, activePageUrl, activeIsStream]);
 
   /** The active tab's live state, saved back into the tab list. */
   const snapshotTabs = useCallback((): TabState[] => {
@@ -999,15 +1117,27 @@ function Browser({ home }: { home: string }) {
   /** Make `target` the visible tab, from a list that no longer needs the old live state. */
   const activate = useCallback(
     (target: TabState, list_: TabState[]) => {
-      close();
+      const targetPinned = !isInternal(target.url) ? pinnedInputsRef.current[siteRoot(target.url)] : undefined;
+      if (targetPinned) {
+        setInput(targetPinned);
+        setOpen(true);
+        setSection('input');
+        setCertRequest(null);
+        setCertWarning(null);
+      } else {
+        close(false);
+      }
       reqId.current++; // abandon anything in flight
+      loadingUrlRef.current = null;
       setLoadingUrl(null);
       setTabs(list_);
       setActiveTab(target.id);
       setBack(target.back);
       setForward(target.forward);
-      // Reuse the exact page the neighbour panel was showing, so the hand-off is invisible.
-      const shown = target.page ?? neighbourPagesRef.current[target.url];
+      setPendingReload(false);
+      pendingReloadRef.current = false;
+      // Reuse the tab's live page in memory so the hand-off is invisible; unloaded tabs fetch fresh.
+      const shown = target.page;
       if (!shown) setPage(null); // never show the old tab's page while the new one loads
       // Focused from the split's other pane: carry on from where that pane was scrolled.
       const handoff = sideScroll.current?.id === target.id ? sideScroll.current.y : null;
@@ -1194,6 +1324,12 @@ function Browser({ home }: { home: string }) {
     () => paneContent((1 - ratio) * splitAvail, 0, insets.right),
     [paneContent, ratio, splitAvail, insets.right],
   );
+  // Live top edge of the navigator peel (from the bottom of the screen, including keyboard
+  // lift), so streaming pages end their viewport right above it.
+  const navTopSV = useSharedValue(insets.bottom + 12 + COLLAPSED);
+  const streamFullContent = useMemo(() => ({ ...fullContent, paddingBottom: STREAM_BOTTOM }), [fullContent]);
+  const streamLeftContent = useMemo(() => ({ ...leftContent, paddingBottom: STREAM_BOTTOM }), [leftContent]);
+  const streamRightContent = useMemo(() => ({ ...rightContent, paddingBottom: STREAM_BOTTOM }), [rightContent]);
   // Pane widths. The left pane follows the divider live, the right one takes the rest; as
   // a pane closes, the divider folds away too, so the survivor ends at exactly full width.
   // Every pane always carries one of these, each setting its width explicitly: a width
@@ -1288,41 +1424,48 @@ function Browser({ home }: { home: string }) {
       }),
     );
   }, [settleStrip]);
+  // Short pages never scroll, so GemView reports whether the content fits on screen.
+  // Only clear on a true → false transition so restoring to the bottom of a long page keeps the pill.
+  const onMainFits = useCallback(
+    (fits: boolean) => {
+      if (fits) {
+        pageFits.current = true;
+        if (atEndTarget.get() !== 1) {
+          atEndTarget.set(1);
+          atEnd.set(1);
+        }
+        showNav();
+      } else if (pageFits.current) {
+        pageFits.current = false;
+        if (atEndTarget.get() !== 0) {
+          atEndTarget.set(0);
+          atEnd.set(0);
+        }
+      }
+    },
+    [atEnd, atEndTarget, showNav],
+  );
   const startSettling = useCallback(() => {
     sliding.current = true;
     setTimeout(settleStrip, 900);
   }, [settleStrip]);
 
-  // The real neighbouring pages (for the panels beside this one): from memory, the
-  // page cache, or the built-in empty page.
+  // Prepared pages for panels beside this one (the built-in empty page, or a live stream
+  // sliding in). Restored/unloaded tabs show TabPeek until focused and fetched fresh.
   const [neighbourPages, setNeighbourPages] = useState<Record<string, Page>>({});
   // (Also the tab in the other split pane, so it has its page ready.)
   const neighbourUrls = [leftPeek?.url, rightPeek?.url, otherTab?.url].filter(Boolean) as string[];
   useEffect(() => {
-    let alive = true;
     for (const url of neighbourUrls) {
       if (neighbourPages[url]) continue;
-      const inMemory = tabs.find((tab) => tab.url === url && tab.page)?.page;
-      if (inMemory) {
-        setNeighbourPages((m) => ({ ...m, [url]: inMemory }));
-      } else if (isInternal(url)) {
+      if (isInternal(url)) {
         const res: GeminiResponse = { url, status: 20, meta: 'text/x-joon', body: '' };
         setNeighbourPages((m) => ({ ...m, [url]: { id: -1, url, state: 'done', res } }));
-      } else {
-        getCached(url).then((saved) => {
-          if (!alive || !saved) return;
-          const res: GeminiResponse = { url: saved.url, status: saved.status, meta: saved.meta, body: saved.body };
-          setNeighbourPages((m) => ({ ...m, [url]: { id: -1, url, state: 'done', res } }));
-        });
       }
     }
-    return () => {
-      alive = false;
-    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [neighbourUrls.join('|'), tabs]);
+  }, [neighbourUrls.join('|')]);
   const neighbourScroll = (info: TabInfo) => tabs.find((tab) => tab.id === info.id)?.scrollY ?? 0;
-  neighbourPagesRef.current = neighbourPages;
   // Live tab state first (it reflects reloads and navigation), then the loaded copy.
   const neighbourPage = (info: TabInfo) => tabs.find((tab) => tab.id === info.id)?.page ?? neighbourPages[info.url];
 
@@ -1331,12 +1474,18 @@ function Browser({ home }: { home: string }) {
     (side: 1 | -1, info: TabInfo | null, commit: () => void) => {
       const wasOpen = openRef.current;
       const hadSection = sectionRef.current !== 'none';
-      close();
+      const targetPinned = info && !isInternal(info.url) ? pinnedInputsRef.current[siteRoot(info.url)] : undefined;
+      if (targetPinned) {
+        setInput(targetPinned);
+        setSection('input');
+      } else {
+        close(false);
+      }
       const wait = hadSection ? PHASE_MS + COLLAPSE_MS : COLLAPSE_MS; // both phases
       if (splitOn) {
         // Split view: no strip to slide (the pane is narrower, with nothing beside it).
         // The switch happens in place, in the focused pane.
-        if (wasOpen) setTimeout(commit, wait);
+        if (wasOpen && !targetPinned) setTimeout(commit, wait);
         else commit();
         return;
       }
@@ -1352,7 +1501,7 @@ function Browser({ home }: { home: string }) {
           ),
         );
       };
-      if (wasOpen) setTimeout(go, wait);
+      if (wasOpen && !targetPinned) setTimeout(go, wait);
       else go();
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1363,20 +1512,15 @@ function Browser({ home }: { home: string }) {
     commit();
   };
 
-  /** The page a tab will show, ready before any slide starts (memory, empty page, or cache). */
+  /** The page a tab will show, ready before any slide starts (live memory or empty page). */
   const preload = useCallback(async (url: string, inMemory?: Page | null): Promise<Page | undefined> => {
-    let found: Page | undefined = inMemory ?? neighbourPagesRef.current[url];
-    if (!found && isInternal(url)) {
-      found = { id: -1, url, state: 'done', res: { url, status: 20, meta: 'text/x-joon', body: '' } };
-    } else if (!found) {
-      const saved = await getCached(url);
-      if (saved) {
-        const res: GeminiResponse = { url: saved.url, status: saved.status, meta: saved.meta, body: saved.body };
-        found = { id: -1, url, state: 'done', res };
-      }
+    if (inMemory) return inMemory;
+    if (isInternal(url)) {
+      const found: Page = { id: -1, url, state: 'done', res: { url, status: 20, meta: 'text/x-joon', body: '' } };
+      setNeighbourPages((m) => (m[url] ? m : { ...m, [url]: found }));
+      return found;
     }
-    if (found && !inMemory) setNeighbourPages((m) => ({ ...m, [url]: found! }));
-    return found;
+    return undefined;
   }, []);
 
   const selectTab = useCallback(
@@ -1397,11 +1541,14 @@ function Browser({ home }: { home: string }) {
     },
     [slide, commitNew, newTabUrl, preload, visits],
   );
-  // Links from other apps (gemini://, gopher://, finger://) while Joon is running.
+  // Links from other apps (gemini://, titan://, gopher://, gophers://, finger://) while Joon is running.
   const newTabRef = useRef(newTab);
   newTabRef.current = newTab;
   useEffect(() => {
-    const sub = Linking.addEventListener('url', ({ url }) => isBrowsable(url) && newTabRef.current(url));
+    const sub = Linking.addEventListener('url', ({ url }) => {
+      if (isTitanUrl(url)) openTitanRef.current(url);
+      else if (isBrowsable(url)) newTabRef.current(url);
+    });
     return () => sub.remove();
   }, []);
 
@@ -1483,7 +1630,7 @@ function Browser({ home }: { home: string }) {
     } else if (dir === 1 && canCreate) {
       setJump({ info: newTabInfo, side: 1 });
       startSettling();
-      commitNew(newTabUrl, neighbourPage(newTabInfo)); // the page that slid in becomes the new tab
+      commitNew(newTabUrl, isInternal(newTabUrl) ? neighbourPage(newTabInfo) : undefined); // empty page is ready; real URLs load fresh
     } else {
       pageX.set(0);
     }
@@ -1545,15 +1692,42 @@ function Browser({ home }: { home: string }) {
     if (!certWarning) return;
     const { host, fingerprint, expires, url } = certWarning;
     await trustCert(host, fingerprint, expires);
+    if (isTitanUrl(url)) {
+      openTitanRef.current(url);
+      return;
+    }
     collapseThen(() => load(url));
   }, [certWarning, collapseThen, load]);
   const pageHost = useMemo(() => displayUrl(pageUrl).host, [pageUrl]);
+  // Lagrange's urlRoot for the capsule-home pill shown at the bottom of a sub-page.
+  const siteHome = useMemo<SiteHome | undefined>(() => {
+    if (!page || isInternal(page.url)) return undefined;
+    const scheme = parse(page.url).scheme;
+    if (scheme !== 'gemini' && scheme !== 'gopher' && scheme !== 'gophers') return undefined;
+    const root = siteRoot(page.url);
+    if (visitKey(page.url) === visitKey(root)) return undefined;
+    const rp = parse(root);
+    const user = /^\/~([^/?]+)\/?$/.exec(rp.path) ?? /^\/users\/([^/?]+)\/?$/i.exec(rp.path);
+    const label = user ? (rp.path.startsWith('/~') ? `~${user[1]}` : `users/${user[1]}`) : (rp.authority ?? root);
+    return { url: root, label };
+  }, [page]);
+  const goSiteHome = useCallback((url: string) => collapseThen(() => load(url)), [collapseThen, load]);
 
   // Which identity this page is shown to (recomputed when identities change).
   const identityName = useMemo(
     () => identities.forUrl(pageUrl)?.identity.name,
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [identities.items, pageUrl],
+  );
+  const titanIdentityName = useMemo(
+    () => (titanTarget ? identities.forUrl(titanTarget.url)?.identity.name : undefined),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [identities.items, titanTarget],
+  );
+  const titanSavedToken = useMemo(
+    () => (titanTarget ? titanTokens.tokenForUrl(titanTarget.url) : ''),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [titanTokens.tokens, titanTokens.tokenForUrl, titanTarget],
   );
 
   // An identity was switched on/off: once that has committed, retry the request
@@ -1565,6 +1739,10 @@ function Browser({ home }: { home: string }) {
     if (!reloadPending.current) return;
     reloadPending.current = false;
     if (certRequest) {
+      if (isTitanUrl(certRequest.url)) {
+        openTitanRef.current(certRequest.url);
+        return;
+      }
       closeOnSuccess.current = true;
       load(certRequest.url, 'push', undefined, certRequest.from);
     } else {
@@ -1573,24 +1751,397 @@ function Browser({ home }: { home: string }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [identities.items]);
 
+  const onInputDraftChange = useCallback((text: string) => {
+    const cur = inputRef.current;
+    if (!cur || cur.status === 11) return;
+    if (text) draftsRef.current.set(cur.url, text);
+    else {
+      draftsRef.current.delete(cur.url);
+      if (!inputFocusedRef.current && pendingReloadRef.current) silentReloadRef.current();
+    }
+  }, []);
+
+  const onInputFocusChange = useCallback((focused: boolean) => {
+    inputFocusedRef.current = focused;
+    if (focused) return;
+    const cur = inputRef.current;
+    const hasDraft = cur ? (draftsRef.current.get(cur.url) ?? '').length > 0 : false;
+    if (!hasDraft && pendingReloadRef.current) silentReloadRef.current();
+  }, []);
+
+  const cycleReload = useCallback(() => {
+    const current = pageRef.current;
+    if (!current || isInternal(current.url) || current.stream) return;
+    const site = siteRoot(current.url);
+    setAutoReloads((prev) => {
+      const cur = prev[site] ?? 0;
+      const idx = RELOAD_CYCLE.indexOf(cur);
+      const next = RELOAD_CYCLE[(idx + 1) % RELOAD_CYCLE.length];
+      const updated = { ...prev };
+      if (next) updated[site] = next;
+      else delete updated[site];
+      AsyncStorage.setItem(AUTO_RELOAD_KEY, JSON.stringify(updated)).catch(() => {});
+      if (!next) {
+        pendingReloadRef.current = false;
+        setPendingReload(false);
+      }
+      return updated;
+    });
+  }, []);
+
+  const togglePinInput = useCallback(() => {
+    const cur = inputRef.current;
+    if (!cur || cur.status === 11) return;
+    const site = siteRoot(cur.url);
+    if (pinnedInputsRef.current[site]) {
+      // Unpinning keeps the input open without contracting; the URL bar stays on input.url.
+      setPinnedInputs((p) => {
+        const next = { ...p };
+        delete next[site];
+        return next;
+      });
+      return;
+    }
+    setPinnedInputs((p) => ({ ...p, [site]: cur }));
+  }, []);
+
   const answer = useCallback(
-    (text: string) => {
-      if (!input) return;
-      const url = `${withoutQuery(input.url)}?${encodeURIComponent(text)}`;
-      collapseThen(() => load(url));
+    async (text: string, isPinned: boolean): Promise<boolean> => {
+      const req = inputRef.current;
+      if (!req) return false;
+      const url = `${withoutQuery(req.url)}?${encodeURIComponent(text)}`;
+      if (!isPinned || req.status === 11) {
+        draftsRef.current.delete(req.url);
+        pendingReloadRef.current = false;
+        setPendingReload(false);
+        collapseThen(() => load(url));
+        return true;
+      }
+      const targetTabId = activeTabRef.current;
+      const pinnedSite = siteRoot(req.url);
+      setInputSending(true);
+      try {
+        const res = await fetchAny(url, clientCertFor);
+        if (res.status >= 20 && res.status < 30) {
+          draftsRef.current.delete(req.url);
+          if (targetTabId === activeTabRef.current) {
+            pendingReloadRef.current = false;
+            setPendingReload(false);
+            if (!pageRef.current?.stream) silentReloadRef.current();
+          }
+          return true;
+        }
+        if (res.status >= 30 && res.status < 40 && isTitanUrl(res.url)) {
+          draftsRef.current.delete(req.url);
+          if (targetTabId === activeTabRef.current) openTitanRef.current(res.url);
+          return true;
+        }
+        if (res.status >= 10 && res.status < 20) {
+          draftsRef.current.delete(req.url);
+          const nextInput: InputRequest = { url: res.url, status: res.status, meta: res.meta };
+          setInput(nextInput);
+          const nextSite = siteRoot(res.url);
+          if (res.status === 10 && pinnedInputsRef.current[pinnedSite] && nextSite === pinnedSite) {
+            // Keep pinned on the same site when the server auto-reopens the input (e.g. mozz.chat).
+            setPinnedInputs((p) => ({ ...p, [pinnedSite]: nextInput }));
+            if (targetTabId === activeTabRef.current) {
+              pendingReloadRef.current = false;
+              setPendingReload(false);
+              if (!pageRef.current?.stream) silentReloadRef.current();
+            }
+            return true;
+          }
+          if (res.status === 11) {
+            setPinnedInputs((p) => {
+              const next = { ...p };
+              delete next[pinnedSite];
+              return next;
+            });
+          }
+          return true;
+        }
+        if (res.status >= 60 && res.status < 70) {
+          if (targetTabId === activeTabRef.current) {
+            setCertRequest({
+              url: res.url,
+              status: res.status,
+              meta: res.meta,
+              from: [url, ...(res.redirects ?? [])],
+            });
+            openSection('identities');
+          }
+          return false;
+        }
+        log.info(`pinned input failed (${res.status}): ${url}: ${res.meta}`);
+        setToast({
+          id: Date.now(),
+          url,
+          ...describeStatus(res.status, res.meta),
+          full: `${res.status} ${res.meta}`.trim(),
+        });
+        return false;
+      } catch (e: any) {
+        if (e instanceof CertChanged) {
+          const { host, known, fingerprint, expires } = e;
+          setCertWarning({ host, known, fingerprint, expires, url });
+          openSection('trust');
+          return false;
+        }
+        log.info(`pinned input failed (handled): ${url}: ${e?.message ?? e}`);
+        setToast({
+          id: Date.now(),
+          url,
+          ...describeError(e, url),
+          full: `${url}\n${String(e?.message ?? e)}`,
+        });
+        return false;
+      } finally {
+        setInputSending(false);
+      }
     },
-    [input, collapseThen, load],
+    [collapseThen, load, clientCertFor, openSection],
   );
+  const prefetchTitanExisting = useCallback(
+    async (target: TitanTarget, force = false) => {
+      const seq = ++titanFetchSeqRef.current;
+      const sourceUrl = companionGeminiUrl(target.url);
+      setTitanLoadingExisting(true);
+      setTitanPrefetchError(null);
+      try {
+        const res = await fetchGemini(sourceUrl, clientCertFor);
+        if (seq !== titanFetchSeqRef.current || titanTargetRef.current?.url !== target.url) return;
+        if (res.status >= 60 && res.status < 70) {
+          setCertRequest({ url: res.url, status: res.status, meta: res.meta });
+          openSection('identities');
+          return;
+        }
+        if (res.status >= 40) {
+          setTitanPrefetchError(`Couldn't load existing (${res.status}).`);
+          return;
+        }
+        const mime = res.meta.toLowerCase();
+        if (mime !== '' && !mime.startsWith('text/')) {
+          setTitanPrefetchError("Existing page isn't text.");
+          return;
+        }
+        if (!force && titanTextEditedRef.current) return;
+        const baseMime = res.meta.split(';')[0].trim();
+        const prev = titanDraftsRef.current.get(target.url);
+        if (!prev) return;
+        const next: TitanDraft = {
+          ...prev,
+          mode: 'text',
+          text: res.body,
+          mime: target.mime ?? (baseMime || defaultTitanMime(target.url, 'text')),
+        };
+        titanDraftsRef.current.set(target.url, next);
+        setTitanDraft(next);
+      } catch (e: any) {
+        if (seq !== titanFetchSeqRef.current || titanTargetRef.current?.url !== target.url) return;
+        if (e instanceof CertChanged) {
+          const { host, known, fingerprint, expires } = e;
+          setCertWarning({ host, known, fingerprint, expires, url: sourceUrl });
+          openSection('trust');
+          return;
+        }
+        log.info(`titan edit prefetch failed (handled): ${sourceUrl}: ${e?.message ?? e}`);
+        setTitanPrefetchError("Couldn't load existing.");
+      } finally {
+        if (seq === titanFetchSeqRef.current) setTitanLoadingExisting(false);
+      }
+    },
+    [clientCertFor, openSection],
+  );
+
+  const openTitan = useCallback(
+    (rawUrl: string) => {
+      const target = parseTitanUrl(rawUrl);
+      const saved = titanDraftsRef.current.get(target.url);
+      const siteToken = titanTokens.tokenForUrl(target.url);
+      const urlHasToken = target.token !== undefined;
+      const useSiteToken = !urlHasToken && !saved?.token && !!siteToken;
+      const draft: TitanDraft = saved
+        ? {
+            ...saved,
+            mime: target.mime ?? saved.mime,
+            token: urlHasToken ? target.token! : saved.token || siteToken,
+            tokenFromSite: useSiteToken ? true : urlHasToken ? false : saved.tokenFromSite,
+            edit: target.edit || saved.edit,
+            editValue: target.edit ? target.editValue : saved.editValue,
+            params: target.params.length ? target.params : saved.params,
+          }
+        : {
+            mode: 'text',
+            text: '',
+            mime: target.mime ?? defaultTitanMime(target.url, 'text'),
+            token: urlHasToken ? target.token! : siteToken,
+            tokenFromSite: useSiteToken,
+            edit: target.edit,
+            editValue: target.editValue,
+            params: target.params,
+          };
+      titanDraftsRef.current.set(target.url, draft);
+      titanTextEditedRef.current = false;
+      setTitanTarget(target);
+      setTitanDraft(draft);
+      setTitanPrefetchError(null);
+      setTitanLoadingExisting(false);
+      setCertRequest(null);
+      setCertWarning(null);
+      openSection('titan');
+
+      // If the app is still hydrating SecureStore on cold start, fill token once ready.
+      if (!urlHasToken && !draft.token) {
+        titanTokens
+          .loadTokenForUrl(target.url)
+          .then((tok) => {
+            if (!tok || titanTargetRef.current?.url !== target.url) return;
+            const cur = titanDraftsRef.current.get(target.url);
+            if (!cur || cur.token) return;
+            const next: TitanDraft = { ...cur, token: tok, tokenFromSite: true };
+            titanDraftsRef.current.set(target.url, next);
+            setTitanDraft(next);
+          })
+          .catch(() => {});
+      }
+
+      // Titan `;edit` extension: pre-fetch existing content from companion gemini:// URL.
+      if (target.edit && !draft.text) {
+        prefetchTitanExisting(target, false);
+      }
+    },
+    [openSection, titanTokens, prefetchTitanExisting],
+  );
+  openTitanRef.current = openTitan;
+
+  const onTitanDraftChange = useCallback((next: TitanDraft) => {
+    const cur = titanTargetRef.current;
+    if (cur) {
+      const prev = titanDraftsRef.current.get(cur.url);
+      if (prev && next.text !== prev.text) titanTextEditedRef.current = true;
+      titanDraftsRef.current.set(cur.url, next);
+    }
+    setTitanDraft(next);
+  }, []);
+
+  const saveTitanSiteToken = useCallback(
+    (token: string) => {
+      const cur = titanTargetRef.current;
+      if (!cur) return;
+      titanTokens.setToken(titanSiteKey(cur.url), token).catch(() => {});
+      const prev = titanDraftsRef.current.get(cur.url);
+      if (prev) {
+        const next: TitanDraft = { ...prev, token: token.trim(), tokenFromSite: true };
+        titanDraftsRef.current.set(cur.url, next);
+        setTitanDraft(next);
+      }
+    },
+    [titanTokens],
+  );
+
+  const loadTitanExisting = useCallback(() => {
+    const cur = titanTargetRef.current;
+    if (!cur) return;
+    prefetchTitanExisting(cur, true);
+  }, [prefetchTitanExisting]);
+
+  const uploadTitan = useCallback(
+    async (draft: TitanDraft) => {
+      const target = titanTargetRef.current;
+      if (!target) return;
+      const payload =
+        draft.mode === 'file' && draft.file
+          ? { size: draft.file.size, base64: draft.file.base64 }
+          : utf8ToBase64(draft.text);
+      setTitanSending(true);
+      try {
+        const res = await titanUpload(
+          target.url,
+          {
+            payloadBase64: payload.base64,
+            size: payload.size,
+            mime: draft.mime,
+            token: draft.token,
+            edit: draft.edit,
+            editValue: draft.editValue,
+            params: draft.params,
+          },
+          clientCertFor,
+        );
+        if (res.status >= 30 && res.status < 40 && isTitanUrl(res.url)) {
+          titanDraftsRef.current.delete(target.url);
+          openTitanRef.current(res.url);
+        } else if (res.status >= 10 && res.status < 20) {
+          setInput({ url: res.url, status: res.status, meta: res.meta });
+          openSection('input');
+        } else if (res.status >= 60 && res.status < 70) {
+          setCertRequest({ url: res.url, status: res.status, meta: res.meta });
+          openSection('identities');
+        } else if (res.status >= 40) {
+          setToast({
+            id: Date.now(),
+            url: res.url,
+            ...describeStatus(res.status, res.meta),
+            full: `${res.status} ${res.meta}`.trim(),
+          });
+        } else {
+          titanDraftsRef.current.delete(target.url);
+          setTitanTarget(null);
+          setTitanDraft(null);
+          collapseThen(() => {
+            show({ id: ++reqId.current, url: res.url, state: 'done', res }, 'push');
+            if (res.status >= 20 && res.status < 30 && res.redirects) {
+              putCached(res);
+              const mime = res.meta.toLowerCase();
+              if (mime === '' || mime.startsWith('text/gemini')) {
+                const heading = /^#{1,3}[ \t]*(.+)$/m.exec(res.body)?.[1]?.trim();
+                addVisit(res.url, heading || displayUrl(res.url).host, res.redirects);
+              }
+            }
+          });
+        }
+      } catch (e: any) {
+        if (e instanceof CertChanged) {
+          const { host, known, fingerprint, expires } = e;
+          setCertWarning({ host, known, fingerprint, expires, url: target.url });
+          openSection('trust');
+          return;
+        }
+        log.info(`titan upload failed (handled): ${target.url}: ${e?.message ?? e}`);
+        setToast({
+          id: Date.now(),
+          url: target.url,
+          ...describeError(e, target.url),
+          full: `${target.url}\n${String(e?.message ?? e)}`,
+        });
+      } finally {
+        setTitanSending(false);
+      }
+    },
+    [clientCertFor, openSection, collapseThen, show, addVisit],
+  );
+
   const submitAddress = useCallback(
     (text: string) => {
       if (!text.trim()) return;
-      collapseThen(() => load(addressTarget(text, settings.searchEngine).url));
+      const target = addressTarget(text, settings.searchEngine).url;
+      if (isTitanUrl(target)) {
+        openTitan(target);
+        return;
+      }
+      collapseThen(() => load(target));
     },
-    [collapseThen, load, settings.searchEngine],
+    [collapseThen, load, openTitan, settings.searchEngine],
   );
   const openNav = useCallback(() => {
     showNav();
     setToast(null);
+    const pageSite = pageRef.current && !isInternal(pageRef.current.url) ? siteRoot(pageRef.current.url) : null;
+    const pinned = pageSite ? pinnedInputsRef.current[pageSite] : undefined;
+    if (pinned) {
+      setInput(pinned);
+      setSection('input');
+    }
     setOpen(true);
   }, [showNav]);
   const retryToast = useCallback(() => {
@@ -1601,7 +2152,9 @@ function Browser({ home }: { home: string }) {
   const dismissToast = useCallback(() => setToast(null), []);
   const toggleSection = useCallback((s: Section) => {
     if (s !== 'history') Keyboard.dismiss();
-    setSection((cur) => (cur === s ? 'none' : s));
+    const pageSite = pageRef.current && !isInternal(pageRef.current.url) ? siteRoot(pageRef.current.url) : null;
+    const hasPinned = !!pageSite && !!pinnedInputsRef.current[pageSite];
+    setSection((cur) => (cur === s ? (hasPinned ? 'input' : 'none') : s));
   }, []);
 
   // The focused page's padding: the whole screen, or its pane in split view.
@@ -1636,6 +2189,17 @@ function Browser({ home }: { home: string }) {
     const shown = live ? page : idlePage;
     const pt = live ? t : idleTheme;
     const tab = live ? undefined : otherTab;
+    const paneContentStyle = shown?.stream
+      ? where === 'full'
+        ? streamFullContent
+        : where === 'left'
+          ? streamLeftContent
+          : streamRightContent
+      : where === 'full'
+        ? fullContent
+        : where === 'left'
+          ? leftContent
+          : rightContent;
     return (
       <Animated.View
         key={`pane-${tabId}`}
@@ -1673,15 +2237,17 @@ function Browser({ home }: { home: string }) {
                     onLinkMenu={live ? linkMenu : noop}
                     onSaveFile={live ? saveFile : noop}
                     onScroll={live ? onScroll : idleScroll}
-                    contentStyle={where === 'full' ? fullContent : where === 'left' ? leftContent : rightContent}
+                    contentStyle={paneContentStyle}
                     refreshing={live && refreshing}
                     onRefresh={live ? reload : noop}
                     restoreY={live ? page?.restoreY : tab?.scrollY || undefined}
                     canRefresh={live && !!page && !isInternal(page.url)}
                     find={live ? find : undefined}
                     onReady={live ? onMainReady : undefined}
+                    onFits={live ? onMainFits : undefined}
                     onSelectText={live ? enterSelect : undefined}
                     follow={!!shown?.stream}
+                    navTop={shown?.stream ? navTopSV : undefined}
                   />
                 ) : (
                   // Not loaded yet (a restored tab with no saved copy): focusing loads it.
@@ -1754,7 +2320,14 @@ function Browser({ home }: { home: string }) {
             entering={reduced ? undefined : FadeIn.duration(180)}
             exiting={reduced ? undefined : FadeOut.duration(140)}
           >
-            <SelectView lines={lines} t={t} initialY={selectAt} contentStyle={contentStyle} />
+            <SelectView
+              lines={lines}
+              t={t}
+              initialY={selectAt.y}
+              initialLine={selectAt.line}
+              contentStyle={contentStyle}
+              onDone={exitSelect}
+            />
           </Animated.View>
         )}
         {/* Split view: each pane paints the system bars above and below it in its own
@@ -1806,13 +2379,38 @@ function Browser({ home }: { home: string }) {
         t={t}
         open={open}
         section={section}
-        url={navUrl}
+        url={section === 'input' && input ? input.url : section === 'titan' && titanTarget ? titanTarget.url : navUrl}
         loading={!!loadingUrl && !refreshing}
         bottom={insets.bottom + 12}
+        navTop={navTopSV}
         hidden={hidden}
+        atEnd={atEnd}
+        siteHome={siteHome}
+        onSiteHome={goSiteHome}
+        onSiteHomeMenu={linkMenu}
         history={visits}
         input={input ?? undefined}
+        inputDraft={input ? (draftsRef.current.get(input.url) ?? '') : ''}
+        onInputDraftChange={onInputDraftChange}
         onAnswer={answer}
+        pinnedInput={!!activeSite && !!input && siteRoot(input.url) === activeSite && !!pinnedInputs[activeSite]}
+        onTogglePinInput={togglePinInput}
+        isStream={activeIsStream}
+        reloadInterval={reloadInterval}
+        onCycleReload={cycleReload}
+        onInputFocusChange={onInputFocusChange}
+        inputSending={inputSending}
+        titanTarget={titanTarget ?? undefined}
+        titanDraft={titanDraft ?? undefined}
+        titanIdentity={titanIdentityName}
+        titanSavedToken={titanSavedToken}
+        titanLoadingExisting={titanLoadingExisting}
+        titanPrefetchError={titanPrefetchError}
+        onTitanDraftChange={onTitanDraftChange}
+        onTitanSaveSiteToken={saveTitanSiteToken}
+        onTitanLoadExisting={loadTitanExisting}
+        onTitanUpload={uploadTitan}
+        titanSending={titanSending}
         onOpen={openNav}
         onClose={close}
         onTouchClose={touchClose}
@@ -1834,7 +2432,6 @@ function Browser({ home }: { home: string }) {
         onStop={stopLoading}
         selecting={selectAt !== null}
         onSelectText={enterSelect}
-        onDoneSelecting={exitSelect}
         bookmarks={bookmarks.items}
         bookmarked={bookmarked}
         onToggleBookmark={toggleBookmark}
@@ -1860,7 +2457,9 @@ function Browser({ home }: { home: string }) {
           target={menu}
           bookmarked={bookmarks.urls.has(menu.href)}
           onNewTab={isBrowsable(menu.href) ? () => newTab(menu.href) : undefined}
-          onBookmark={isBrowsable(menu.href) ? () => bookmarks.toggle(menu.href, menu.label) : undefined}
+          onBookmark={
+            isBrowsable(menu.href) || isTitanUrl(menu.href) ? () => bookmarks.toggle(menu.href, menu.label) : undefined
+          }
           onDownload={isDownloadable(menu.href) ? () => download(menu.href) : undefined}
           onCopy={() => Clipboard.setStringAsync(menu.href)}
           onShare={() => Share.share({ message: menu.href })}

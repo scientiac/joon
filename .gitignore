@@ -36,6 +36,10 @@ yarn-error.*
 # typescript
 *.tsbuildinfo
 
+# local dev shell caches (npm, npx)
+.cache/
+
 # generated native folders
 /ios
 /android
+/.direnv

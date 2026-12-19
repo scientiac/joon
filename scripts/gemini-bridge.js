@@ -2,8 +2,10 @@
 // TLS sockets). Release builds use the native GeminiSocket module instead.
 //
 //   POST /__gemini          { url, cert?, key? }  ->  { header, body, bodyBase64 }
+//   POST /__gemini/titan    { url, payloadBase64, cert?, key? } -> { header, body, bodyBase64 }
 //   POST /__gemini/keygen                         ->  { key }   (RSA-2048, PKCS#8 PEM)
 //   POST /__gemini/tcp      { host, port, payload } ->  { text, base64 }   (Gopher, Finger)
+//   POST /__gemini/tls      { host, port, payload } ->  { text, base64, certFingerprint, certExpires } (Gophers)
 //   POST /__gemini/stream   { url, cert?, key? }  ->  chunked text: a JSON line (header and
 //                           certificate), then the body as it arrives, until either side closes
 //
@@ -33,7 +35,7 @@ async function geminiRequest(req) {
   }
 }
 
-function exchange({ url, cert, key }, tls12Only, timeoutMs = 15000) {
+function exchange({ url, cert, key, payloadBase64 }, tls12Only, timeoutMs = 15000) {
   const u = new URL(url);
   const host = u.hostname;
   const port = Number(u.port || 1965);
@@ -41,6 +43,7 @@ function exchange({ url, cert, key }, tls12Only, timeoutMs = 15000) {
     let peer = {}; // the server's certificate (for TOFU); `cert` is the client identity
     const chunks = [];
     let size = 0;
+    let settled = false;
     const socket = tls.connect(
       {
         host,
@@ -60,7 +63,12 @@ function exchange({ url, cert, key }, tls12Only, timeoutMs = 15000) {
             certFingerprint: presented?.fingerprint256 ?? null,
             certExpires: presented?.valid_to ? Date.parse(presented.valid_to) : null,
           };
-          socket.write(url + '\r\n');
+          if (payloadBase64) {
+            const payload = Buffer.from(payloadBase64, 'base64');
+            socket.write(Buffer.concat([Buffer.from(url + '\r\n', 'utf8'), payload]));
+          } else {
+            socket.write(url + '\r\n');
+          }
         } catch (e) {
           socket.destroy(e);
         }
@@ -72,18 +80,32 @@ function exchange({ url, cert, key }, tls12Only, timeoutMs = 15000) {
       size += c.length;
       if (size > MAX_BYTES) socket.end();
     });
-    socket.on('error', reject);
+    socket.on('error', (e) => {
+      if (settled) return;
+      // Servers often send a 4x/5x header and immediately reset the socket when
+      // rejecting a large upload mid-stream; surface that real response instead.
+      if (size > 0 && Buffer.concat(chunks).indexOf('\r\n') >= 0) return finish();
+      settled = true;
+      reject(e);
+    });
     socket.on('close', () => {
+      if (settled) return;
       try {
         finish();
       } catch (e) {
+        settled = true;
         reject(e);
       }
     });
     const finish = () => {
+      if (settled) return;
       const buf = Buffer.concat(chunks);
       const i = buf.indexOf('\r\n');
-      if (i < 0) return reject(new Error('Malformed response: no header line'));
+      if (i < 0) {
+        settled = true;
+        return reject(new Error('Malformed response: no header line'));
+      }
+      settled = true;
       const header = buf.subarray(0, i).toString('utf8');
       const rest = buf.subarray(i + 2);
       // Text is decoded here (honouring charset=); images and files go back as base64.
@@ -107,10 +129,11 @@ function exchange({ url, cert, key }, tls12Only, timeoutMs = 15000) {
 
 function readJson(req) {
   return new Promise((resolve, reject) => {
-    let data = '';
-    req.on('data', (c) => (data += c));
+    const chunks = [];
+    req.on('data', (c) => chunks.push(c));
     req.on('end', () => {
       try {
+        const data = Buffer.concat(chunks).toString('utf8');
         resolve(data ? JSON.parse(data) : {});
       } catch (e) {
         reject(e);
@@ -124,6 +147,60 @@ function send(res, status, obj) {
   res.statusCode = status;
   res.setHeader('Content-Type', 'application/json');
   res.end(JSON.stringify(obj));
+}
+
+async function tlsTcpRequest(req) {
+  const { host } = req;
+  try {
+    return await tlsExchange(req, tls12Hosts.has(host));
+  } catch (e) {
+    if (tls12Hosts.has(host) || !isHandshakeAlert(e)) throw e;
+    console.log(`[tls] ${host}: TLS 1.3 handshake failed (${e.code ?? e.message}), retrying with TLS 1.2`);
+    const out = await tlsExchange(req, true);
+    tls12Hosts.add(host);
+    return out;
+  }
+}
+
+function tlsExchange({ host, port, payload }, tls12Only, timeoutMs = 15000) {
+  return new Promise((resolve, reject) => {
+    let peer = {};
+    const chunks = [];
+    let size = 0;
+    const socket = tls.connect(
+      {
+        host,
+        port,
+        servername: host,
+        rejectUnauthorized: false,
+        minVersion: 'TLSv1.2',
+        ...(tls12Only ? { maxVersion: 'TLSv1.2' } : {}),
+      },
+      () => {
+        try {
+          const presented = socket.getPeerCertificate();
+          peer = {
+            certFingerprint: presented?.fingerprint256 ?? null,
+            certExpires: presented?.valid_to ? Date.parse(presented.valid_to) : null,
+          };
+          socket.write(payload);
+        } catch (e) {
+          socket.destroy(e);
+        }
+      },
+    );
+    socket.setTimeout(timeoutMs, () => socket.destroy(new Error('Timed out')));
+    socket.on('data', (c) => {
+      chunks.push(c);
+      size += c.length;
+      if (size > MAX_BYTES) socket.end();
+    });
+    socket.on('error', reject);
+    socket.on('close', () => {
+      const buf = Buffer.concat(chunks);
+      resolve({ text: buf.toString('utf8'), base64: buf.toString('base64'), ...peer });
+    });
+  });
 }
 
 function tcpRequest({ host, port, payload }, timeoutMs = 15000) {
@@ -200,6 +277,26 @@ async function geminiBridge(req, res) {
     if (req.url.startsWith('/__gemini/stream')) {
       const body = await readJson(req);
       return streamRequest(req, res, body);
+    }
+    if (req.url.startsWith('/__gemini/tls')) {
+      const body = await readJson(req);
+      const out = await tlsTcpRequest(body);
+      console.log(`[tls] ${body.host}:${body.port} ${(out.base64.length * 0.75) | 0} bytes`);
+      return send(res, 200, out);
+    }
+    if (req.url.startsWith('/__gemini/titan')) {
+      const body = await readJson(req);
+      if (!body.url || !body.url.startsWith('titan://')) return send(res, 400, { error: 'POST { url: "titan://..." }' });
+      const payloadLen = body.payloadBase64 ? Buffer.from(body.payloadBase64, 'base64').length : 0;
+      console.log(`[titan] -> ${body.url} (${payloadLen}B)${body.cert ? ' (with identity)' : ''}`);
+      try {
+        const out = await geminiRequest(body);
+        console.log(`[titan] <- ${out.header}`);
+        return send(res, 200, out);
+      } catch (e) {
+        console.log(`[titan] ERR ${e.message}`);
+        return send(res, 502, { error: e.message });
+      }
     }
     if (req.url.startsWith('/__gemini/tcp')) {
       const body = await readJson(req);
