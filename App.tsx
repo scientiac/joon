@@ -1966,8 +1966,6 @@ function Browser({ home }: { home: string }) {
             mime: target.mime ?? saved.mime,
             token: urlHasToken ? target.token! : saved.token || siteToken,
             tokenFromSite: useSiteToken ? true : urlHasToken ? false : saved.tokenFromSite,
-            edit: target.edit || saved.edit,
-            editValue: target.edit ? target.editValue : saved.editValue,
             params: target.params.length ? target.params : saved.params,
           }
         : {
@@ -1976,8 +1974,6 @@ function Browser({ home }: { home: string }) {
             mime: target.mime ?? defaultTitanMime(target.url, 'text'),
             token: urlHasToken ? target.token! : siteToken,
             tokenFromSite: useSiteToken,
-            edit: target.edit,
-            editValue: target.editValue,
             params: target.params,
           };
       titanDraftsRef.current.set(target.url, draft);
@@ -2056,8 +2052,6 @@ function Browser({ home }: { home: string }) {
             size: payload.size,
             mime: draft.mime,
             token: draft.token,
-            edit: draft.edit,
-            editValue: draft.editValue,
             params: draft.params,
           },
           clientCertFor,
