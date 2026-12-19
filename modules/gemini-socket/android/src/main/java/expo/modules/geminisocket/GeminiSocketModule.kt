@@ -155,6 +155,9 @@ class GeminiSocketModule : Module() {
 
     val prevCallback = view.customSelectionActionModeCallback
     val prevHighlight = view.highlightColor
+    // selectAll below may scroll the editor to reveal the whole (page-sized) selection.
+    val scrollX = view.scrollX
+    val scrollY = view.scrollY
     var finished = false
 
     val restore = {
@@ -174,6 +177,7 @@ class GeminiSocketModule : Module() {
           val ce = e.coerceIn(cs, editable.length)
           if (cs < ce) Selection.setSelection(editable, cs, ce)
         }
+        view.post { view.scrollTo(scrollX, scrollY) }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
           view.post {
             try {

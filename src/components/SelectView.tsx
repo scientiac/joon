@@ -78,6 +78,9 @@ export function SelectView({
       style={{ backgroundColor: t.chrome }}
       contentContainerStyle={[styles.content, contentStyle]}
       keyboardShouldPersistTaps="handled"
+      // The input is as tall as the page: focusing it for the native selection handles
+      // would otherwise make Android scroll this view to reveal it, landing at the end.
+      scrollsChildToFocus={false}
       // Land where the page was (the layout matches closely, so this is very near).
       onContentSizeChange={(_, h) => {
         if (!placed.current && (!initialY || h >= initialY)) {

@@ -107,7 +107,6 @@ type Props = {
   titanPrefetchError?: string | null;
   onTitanDraftChange: (draft: TitanDraft) => void;
   onTitanSaveSiteToken: (token: string) => void;
-  onTitanLoadExisting: () => void;
   onTitanUpload: (draft: TitanDraft) => void;
   titanSending: boolean;
   onOpen: () => void;
@@ -658,7 +657,6 @@ export const Navigator = memo(function Navigator(p: Props) {
                     maxHeight={maxSection}
                     onDraftChange={p.onTitanDraftChange}
                     onSaveSiteToken={p.onTitanSaveSiteToken}
-                    onLoadExisting={p.onTitanLoadExisting}
                     onUpload={p.onTitanUpload}
                     onCancel={p.onClose}
                   />
