@@ -1,6 +1,16 @@
 package expo.modules.geminisocket
 
+import android.graphics.Color
+import android.os.Build
+import android.text.Selection
 import android.util.Base64
+import android.view.ActionMode
+import android.view.Menu
+import android.view.MenuItem
+import android.view.View
+import android.widget.EditText
+import com.facebook.react.bridge.ReactContext
+import com.facebook.react.uimanager.UIManagerHelper
 import expo.modules.kotlin.Promise
 import expo.modules.kotlin.exception.CodedException
 import expo.modules.kotlin.modules.Module
@@ -103,6 +113,107 @@ class GeminiSocketModule : Module() {
     }
   }
 
+  // Activate Android's floating selection ActionMode (Copy/Share/Paste) and teardrop
+  // handles on [start, end]. Calling Selection.setSelection() alone only highlights
+  // text with no handles or toolbar. We wait until the EditText is attached, laid out,
+  // visible and focused, then wrap ReactEditText's ActionMode callback so we narrow
+  // from selectAll to [start, end] at the exact moment Android creates the ActionMode
+  // (which is asynchronous on API 28+ because of TextClassifier).
+  private fun startSelectionActionMode(view: EditText, start: Int, end: Int, attempt: Int) {
+    val text = view.text ?: return
+    val s = start.coerceIn(0, text.length)
+    val e = end.coerceIn(s, text.length)
+    if (s == e) return
+
+    val ready = view.isAttachedToWindow &&
+      view.layout != null &&
+      view.width > 0 &&
+      view.height > 0 &&
+      view.windowVisibility == View.VISIBLE &&
+      view.hasWindowFocus() &&
+      view.hasFocus()
+    if (!ready) {
+      if (attempt >= 20) return
+      if (!view.hasFocus()) view.requestFocus()
+      view.postDelayed({ startSelectionActionMode(view, s, e, attempt + 1) }, 25L)
+      return
+    }
+
+    val prevCallback = view.customSelectionActionModeCallback
+    val prevHighlight = view.highlightColor
+    var finished = false
+
+    val restore = {
+      if (view.customSelectionActionModeCallback !== prevCallback) {
+        view.customSelectionActionModeCallback = prevCallback
+      }
+      view.highlightColor = prevHighlight
+    }
+
+    val narrowToRange = { mode: ActionMode ->
+      if (!finished) {
+        finished = true
+        restore()
+        val editable = view.text
+        if (editable != null) {
+          val cs = s.coerceIn(0, editable.length)
+          val ce = e.coerceIn(cs, editable.length)
+          if (cs < ce) Selection.setSelection(editable, cs, ce)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+          view.post {
+            try {
+              mode.invalidate()
+              mode.invalidateContentRect()
+            } catch (_: Exception) {
+              // ActionMode may already have been dismissed.
+            }
+          }
+        }
+      }
+    }
+
+    // Use plain ActionMode.Callback (not Callback2) so Android's Editor computes the
+    // exact selected-line bounding rect for the floating toolbar automatically.
+    val wrapper = object : ActionMode.Callback {
+      override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
+        val allowed = prevCallback?.onCreateActionMode(mode, menu) ?: true
+        if (allowed) narrowToRange(mode) else restore()
+        return allowed
+      }
+
+      override fun onPrepareActionMode(mode: ActionMode, menu: Menu): Boolean =
+        prevCallback?.onPrepareActionMode(mode, menu) ?: false
+
+      override fun onActionItemClicked(mode: ActionMode, item: MenuItem): Boolean =
+        prevCallback?.onActionItemClicked(mode, item) ?: false
+
+      override fun onDestroyActionMode(mode: ActionMode) {
+        finished = true
+        restore()
+        prevCallback?.onDestroyActionMode(mode)
+      }
+    }
+
+    // Hide the brief full-page selectAll flash while Android prepares the ActionMode.
+    view.highlightColor = Color.TRANSPARENT
+    view.customSelectionActionModeCallback = wrapper
+    val started = view.onTextContextMenuItem(android.R.id.selectAll)
+    if (!started) {
+      finished = true
+      restore()
+      Selection.removeSelection(text)
+      return
+    }
+    view.postDelayed({
+      if (!finished && view.isAttachedToWindow) {
+        finished = true
+        restore()
+        view.text?.let { Selection.removeSelection(it) }
+      }
+    }, 500L)
+  }
+
   // Open streams by id, so JS can close them (cancelStream).
   private val streams = ConcurrentHashMap<String, SSLSocket>()
 
@@ -122,6 +233,40 @@ class GeminiSocketModule : Module() {
       if (tls12Hosts.contains(host)) throw e
       handshake(context, host, port, timeoutMs, true).also { tls12Hosts.add(host) }
     }
+
+  // Read a Gemini/Titan response header and body from an already-connected TLS socket.
+  private fun readGeminiResponse(s: SSLSocket, certInfo: Map<String, Any?>, progressId: String?): Map<String, Any?> {
+    val input = s.inputStream
+    val buf = ByteArrayOutputStream()
+    val chunk = ByteArray(16 * 1024)
+    var lastProgress = 0L
+    while (true) {
+      val n = input.read(chunk)
+      if (n < 0) break
+      buf.write(chunk, 0, n)
+      if (buf.size() > MAX_BYTES) break
+      val now = System.currentTimeMillis()
+      if (progressId != null && now - lastProgress >= 100) {
+        lastProgress = now
+        sendEvent("onProgress", mapOf("id" to progressId, "bytes" to buf.size().toDouble()))
+      }
+    }
+    val bytes = buf.toByteArray()
+    val crlf = (0 until bytes.size - 1).firstOrNull { bytes[it] == '\r'.code.toByte() && bytes[it + 1] == '\n'.code.toByte() }
+      ?: throw CodedException("ERR_GEMINI_HEADER", "Malformed response: no header line", null)
+    val header = String(bytes, 0, crlf, Charsets.UTF_8)
+    val start = crlf + 2
+    val length = bytes.size - start
+    // Text is decoded here (honouring charset=); anything else (images, files)
+    // goes back as base64 so JS can display or save it untouched.
+    val meta = header.drop(3).trim()
+    val isText = header.startsWith("2") && (meta.isEmpty() || meta.startsWith("text/", ignoreCase = true))
+    return if (isText || !header.startsWith("2")) {
+      mapOf("header" to header, "body" to String(bytes, start, length, charsetOf(meta)), "bodyBase64" to null) + certInfo
+    } else {
+      mapOf("header" to header, "body" to "", "bodyBase64" to Base64.encodeToString(bytes, start, length, Base64.NO_WRAP)) + certInfo
+    }
+  }
 
   // The server's certificate, for trust-on-first-use pinning in JS.
   private fun certInfo(s: SSLSocket): Map<String, Any?> {
@@ -147,37 +292,29 @@ class GeminiSocketModule : Module() {
         connect(contextFor(certPem, keyPem), host, port, timeoutMs).use { s ->
           val certInfo = certInfo(s)
           s.outputStream.apply { write("$url\r\n".toByteArray(Charsets.UTF_8)); flush() }
+          readGeminiResponse(s, certInfo, progressId)
+        }
+      }
+    }
 
-          val input = s.inputStream
-          val buf = ByteArrayOutputStream()
-          val chunk = ByteArray(16 * 1024)
-          var lastProgress = 0L
-          while (true) {
-            val n = input.read(chunk)
-            if (n < 0) break
-            buf.write(chunk, 0, n)
-            if (buf.size() > MAX_BYTES) break
-            val now = System.currentTimeMillis()
-            if (progressId != null && now - lastProgress >= 100) {
-              lastProgress = now
-              sendEvent("onProgress", mapOf("id" to progressId, "bytes" to buf.size().toDouble()))
+    // Titan upload: sends `<url>\r\n<raw payload>` over TLS (same TOFU and client cert
+    // model as Gemini) and reads the Gemini-format response.
+    AsyncFunction("titan") { host: String, port: Int, url: String, payloadBase64: String, timeoutMs: Int, certPem: String?, keyPem: String?, progressId: String?, promise: Promise ->
+      background(promise, "ERR_TITAN_NETWORK") {
+        val payload = if (payloadBase64.isEmpty()) ByteArray(0) else Base64.decode(payloadBase64, Base64.DEFAULT)
+        connect(contextFor(certPem, keyPem), host, port, timeoutMs).use { s ->
+          val certInfo = certInfo(s)
+          try {
+            s.outputStream.apply {
+              write("$url\r\n".toByteArray(Charsets.UTF_8))
+              if (payload.isNotEmpty()) write(payload)
+              flush()
             }
+          } catch (_: java.io.IOException) {
+            // Server may have rejected the Titan header (e.g. oversized upload) and
+            // closed early; still try reading its status line below.
           }
-          val bytes = buf.toByteArray()
-          val crlf = (0 until bytes.size - 1).firstOrNull { bytes[it] == '\r'.code.toByte() && bytes[it + 1] == '\n'.code.toByte() }
-            ?: throw CodedException("ERR_GEMINI_HEADER", "Malformed response: no header line", null)
-          val header = String(bytes, 0, crlf, Charsets.UTF_8)
-          val start = crlf + 2
-          val length = bytes.size - start
-          // Text is decoded here (honouring charset=); anything else (images, files)
-          // goes back as base64 so JS can display or save it untouched.
-          val meta = header.drop(3).trim()
-          val isText = header.startsWith("2") && (meta.isEmpty() || meta.startsWith("text/", ignoreCase = true))
-          if (isText || !header.startsWith("2")) {
-            mapOf("header" to header, "body" to String(bytes, start, length, charsetOf(meta)), "bodyBase64" to null) + certInfo
-          } else {
-            mapOf("header" to header, "body" to "", "bodyBase64" to Base64.encodeToString(bytes, start, length, Base64.NO_WRAP)) + certInfo
-          }
+          readGeminiResponse(s, certInfo, progressId)
         }
       }
     }
@@ -264,6 +401,43 @@ class GeminiSocketModule : Module() {
           mapOf("text" to String(bytes, Charsets.UTF_8), "base64" to Base64.encodeToString(bytes, Base64.NO_WRAP))
         }
       }
+    }
+
+    // TLS TCP for Gophers (Gopher over TLS): send `payload`, read until EOF, and
+    // return the server certificate info alongside text/base64 for TOFU pinning.
+    AsyncFunction("tcpTls") { host: String, port: Int, payload: String, timeoutMs: Int, promise: Promise ->
+      background(promise, "ERR_TCP_TLS") {
+        connect(anonymous, host, port, timeoutMs).use { s ->
+          val info = certInfo(s)
+          s.outputStream.apply { write(payload.toByteArray(Charsets.UTF_8)); flush() }
+          val input = s.inputStream
+          val buf = ByteArrayOutputStream()
+          val chunk = ByteArray(16 * 1024)
+          while (true) {
+            val n = input.read(chunk)
+            if (n < 0) break
+            buf.write(chunk, 0, n)
+            if (buf.size() > MAX_BYTES) break
+          }
+          val bytes = buf.toByteArray()
+          mapOf("text" to String(bytes, Charsets.UTF_8), "base64" to Base64.encodeToString(bytes, Base64.NO_WRAP)) + info
+        }
+      }
+    }
+
+    // Select a range inside a native EditText and activate Android's ActionMode +
+    // drag handles (programmatic setSelection alone highlights text without handles).
+    Function("showSelectionHandles") { viewTag: Int, start: Int, end: Int ->
+      val reactContext = appContext.reactContext as? ReactContext ?: return@Function Unit
+      reactContext.runOnUiQueueThread {
+        val view = UIManagerHelper
+          .getUIManagerForReactTag(reactContext, viewTag)
+          ?.resolveView(viewTag) as? EditText ?: return@runOnUiQueueThread
+        view.isCursorVisible = true
+        if (!view.hasFocus()) view.requestFocus()
+        startSelectionActionMode(view, start, end, attempt = 0)
+      }
+      Unit
     }
 
     // RSA-2048 key pair as a PKCS#8 PEM. The certificate around it is built in JS.

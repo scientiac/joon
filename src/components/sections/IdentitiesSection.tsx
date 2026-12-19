@@ -1,11 +1,12 @@
 import Ionicons from '@expo/vector-icons/Ionicons';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { capsuleScope, useIdentities, type Identity } from '../../identities';
 import { exportToFile, importFromFiles, pemParts } from '../../identityFiles';
 import { useSettings } from '../../settings';
 import { defaultSeed, huesForSeed, siteRoles, siteRoot } from '../../siteColors';
 import { useSiteSeeds, type Theme } from '../../theme';
+import { isTitanCapableUrl, titanSiteKey, useTitanTokens } from '../../titanTokens';
 import { displayUrl } from '../../url';
 import { Button, Card, M3Switch, Segmented } from '../m3';
 import { SectionHeader } from './SectionHeader';
@@ -96,6 +97,7 @@ export function IdentitiesSection({ t, url, request, maxHeight, onChanged }: Pro
         {error && <Text style={[styles.error, { color: t.error }]}>{error}</Text>}
 
         {!url.startsWith('about:') && <SeedRow t={t} url={url} />}
+        {isTitanCapableUrl(url) && <TitanTokenRow t={t} url={url} />}
       </ScrollView>
     </View>
   );
@@ -148,6 +150,83 @@ function SeedRow({ t, url }: { t: Theme; url: string }) {
             hitSlop={8}
             android_ripple={{ color: t.ripple, borderless: true, radius: 18 }}
             accessibilityLabel="Use the default seed"
+            style={styles.seedClear}
+          >
+            <Ionicons name="close" size={18} color={t.muted} />
+          </Pressable>
+        )}
+      </View>
+    </View>
+  );
+}
+
+/** Per-site Titan upload token, stored in SecureStore and pre-filled in the Titan composer. */
+function TitanTokenRow({ t, url }: { t: Theme; url: string }) {
+  const { tokens, setToken } = useTitanTokens();
+  const root = titanSiteKey(url);
+  const saved = tokens[root] ?? '';
+  const [draft, setDraft] = useState(saved);
+  const [hidden, setHidden] = useState(true);
+  const draftRef = useRef(draft);
+  const savedRef = useRef(saved);
+  const rootRef = useRef(root);
+  draftRef.current = draft;
+  savedRef.current = saved;
+  rootRef.current = root;
+
+  useEffect(() => {
+    setDraft(saved);
+  }, [root, saved]);
+
+  const commit = (targetRoot = rootRef.current, value = draftRef.current, prior = savedRef.current) => {
+    const next = value.replace(/[\r\n]/g, '').trim();
+    if (next !== prior) setToken(targetRoot, next || null).catch(() => {});
+  };
+
+  useEffect(() => () => commit(), []);
+
+  return (
+    <View style={styles.token}>
+      <Text style={[styles.seedLabel, { color: t.muted }]}>Titan upload token</Text>
+      <View style={[styles.seedField, { backgroundColor: t.surface }]}>
+        <Ionicons name="key-outline" size={16} color={saved ? t.accent : t.muted} style={styles.tokenIcon} />
+        <TextInput
+          disableFullscreenUI
+          value={draft}
+          onChangeText={setDraft}
+          onEndEditing={() => commit()}
+          placeholder="See server's instructions"
+          placeholderTextColor={t.muted}
+          secureTextEntry={hidden}
+          autoCapitalize="none"
+          autoCorrect={false}
+          spellCheck={false}
+          returnKeyType="done"
+          style={[styles.seedInput, { color: t.fg }]}
+        />
+        {(!!draft || !!saved) && (
+          <Pressable
+            pressRetentionOffset={RETAIN}
+            onPress={() => setHidden((h) => !h)}
+            hitSlop={8}
+            android_ripple={{ color: t.ripple, borderless: true, radius: 18 }}
+            accessibilityLabel={hidden ? 'Show token' : 'Hide token'}
+            style={styles.seedClear}
+          >
+            <Ionicons name={hidden ? 'eye-outline' : 'eye-off-outline'} size={18} color={t.muted} />
+          </Pressable>
+        )}
+        {!!saved && (
+          <Pressable
+            pressRetentionOffset={RETAIN}
+            onPress={() => {
+              draftRef.current = '';
+              setDraft('');
+              setToken(root, null).catch(() => {});
+            }}
+            hitSlop={8}
+            android_ripple={{ color: t.ripple, borderless: true, radius: 18 }}
+            accessibilityLabel="Clear Titan token"
             style={styles.seedClear}
           >
             <Ionicons name="close" size={18} color={t.muted} />
@@ -491,6 +570,8 @@ const styles = StyleSheet.create({
   swatch: { width: 16, height: 16, borderRadius: 8 },
   seedInput: { flex: 1, fontSize: 15, height: 48, paddingLeft: 4 },
   seedClear: { width: 36, height: 36, alignItems: 'center', justifyContent: 'center' },
+  token: { marginTop: 8, paddingHorizontal: 8, gap: 8 },
+  tokenIcon: { marginRight: 2 },
   shrink: { flexShrink: 1 }, // lets the list scroll inside the section's maxHeight
   body: { paddingHorizontal: 12, paddingBottom: 14, gap: 6 },
   bannerTitle: { flexDirection: 'row', alignItems: 'center', gap: 8 },
