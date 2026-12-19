@@ -32,17 +32,18 @@ declare class GeminiSocketModule extends NativeModule<Events> {
     keyPem: string | null,
     progressId: string | null,
   ): Promise<RawResponse>;
-  /** Titan upload: sends `<url>\r\n<raw payload>` over TLS and reads a Gemini-format response. */
-  titan(
-    host: string,
-    port: number,
-    url: string,
-    payloadBase64: string,
-    timeoutMs: number,
-    certPem: string | null,
-    keyPem: string | null,
-    progressId: string | null,
-  ): Promise<RawResponse>;
+  /** Titan upload: sends `<url>\r\n<raw payload>` over TLS and reads a Gemini-format response.
+   *  One object because native functions take at most eight arguments, Promise included. */
+  titan(args: {
+    host: string;
+    port: number;
+    url: string;
+    payloadBase64: string;
+    timeoutMs: number;
+    certPem: string | null;
+    keyPem: string | null;
+    progressId: string | null;
+  }): Promise<RawResponse>;
   /** A response that never ends: events arrive as onStream; resolves when it closes. */
   stream(
     host: string,
