@@ -1,14 +1,12 @@
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { File } from 'expo-file-system';
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { MAX_URL_BYTES, utf8Length } from '../../gemini';
 import {
   base64ByteLength,
   buildTitanUrl,
   defaultTitanMime,
-  formatTitanParams,
-  parseTitanParams,
   TITAN_MAX_BYTES,
   utf8ToBase64,
   type TitanDraft,
@@ -16,7 +14,7 @@ import {
 } from '../../titan';
 import type { Theme } from '../../theme';
 import { displayUrl } from '../../url';
-import { Button, M3Switch, RETAIN, Segmented } from '../m3';
+import { Button, RETAIN, Segmented } from '../m3';
 
 type Props = {
   t: Theme;
@@ -30,15 +28,14 @@ type Props = {
   maxHeight: number;
   onDraftChange: (draft: TitanDraft) => void;
   onSaveSiteToken: (token: string) => void;
-  onLoadExisting: () => void;
   onUpload: (draft: TitanDraft) => void;
   onCancel: () => void;
 };
 
 /**
  * Titan upload composer inside the navigator (Lagrange-style): upload text or a local
- * file with MIME type, token, `;edit` and custom `;parameters`, leaving the page
- * underneath untouched.
+ * file with MIME type and token, leaving the page underneath untouched. `;edit` and
+ * custom `;parameters` come from the link and go straight back out on the wire.
  */
 export function TitanSection({
   t,
@@ -52,21 +49,11 @@ export function TitanSection({
   maxHeight,
   onDraftChange,
   onSaveSiteToken,
-  onLoadExisting,
   onUpload,
   onCancel,
 }: Props) {
   const [error, setError] = useState<string | null>(null);
   const [hideToken, setHideToken] = useState(!!draft.tokenFromSite || (!!savedToken && draft.token === savedToken));
-  const [showParams, setShowParams] = useState(target.params.length > 0 || draft.params.length > 0);
-  const [paramsText, setParamsText] = useState(() => formatTitanParams(draft.params));
-
-  useEffect(() => {
-    setParamsText(formatTitanParams(target.params.length ? target.params : draft.params));
-    if (target.params.length > 0) setShowParams(true);
-    // Reset when a new Titan target is opened (even if the base URL matches).
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [target]);
 
   const { host, path } = displayUrl(target.url);
   const textBytes = draft.mode === 'text' ? utf8ToBase64(draft.text).size : 0;
@@ -120,11 +107,6 @@ export function TitanSection({
     } catch (e: any) {
       if (!/cancel/i.test(String(e?.message))) setError(String(e?.message ?? "Couldn't read file."));
     }
-  };
-
-  const onParamsChange = (text: string) => {
-    setParamsText(text);
-    onDraftChange({ ...draft, params: parseTitanParams(text) });
   };
 
   const canUpload = !sending && !loadingExisting && !urlTooLong && (draft.mode === 'text' || !!draft.file);
@@ -269,71 +251,6 @@ export function TitanSection({
           </View>
         </View>
 
-        <View style={styles.optionRow}>
-          <View style={styles.optionLeft}>
-            <Text style={[styles.optionLabel, { color: t.fg }]}>Edit</Text>
-            {draft.edit && draft.mode === 'text' && (
-              <Pressable
-                pressRetentionOffset={RETAIN}
-                onPress={onLoadExisting}
-                disabled={sending || loadingExisting}
-                hitSlop={8}
-                accessibilityRole="button"
-                accessibilityLabel="Load existing page"
-              >
-                <Text style={[styles.inlineAction, { color: t.accent }]}>Load existing</Text>
-              </Pressable>
-            )}
-          </View>
-          <M3Switch
-            t={t}
-            value={draft.edit}
-            onChange={(edit) => onDraftChange({ ...draft, edit, editValue: edit ? draft.editValue : undefined })}
-            label="Send Titan edit parameter"
-          />
-        </View>
-
-        {showParams ? (
-          <View style={styles.fieldGroup}>
-            <View style={styles.labelRow}>
-              <Text style={[styles.label, { color: t.muted }]}>Parameters</Text>
-              {!paramsText.trim() && (
-                <Pressable
-                  pressRetentionOffset={RETAIN}
-                  onPress={() => setShowParams(false)}
-                  hitSlop={8}
-                  accessibilityRole="button"
-                  accessibilityLabel="Hide parameters"
-                >
-                  <Text style={[styles.inlineAction, { color: t.muted }]}>Hide</Text>
-                </Pressable>
-              )}
-            </View>
-            <TextInput
-              disableFullscreenUI
-              value={paramsText}
-              onChangeText={onParamsChange}
-              autoCapitalize="none"
-              autoCorrect={false}
-              spellCheck={false}
-              placeholder="append; lang=en"
-              placeholderTextColor={t.muted}
-              style={[styles.field, { color: t.fg, backgroundColor: t.surface }]}
-            />
-          </View>
-        ) : (
-          <Pressable
-            pressRetentionOffset={RETAIN}
-            onPress={() => setShowParams(true)}
-            hitSlop={6}
-            accessibilityRole="button"
-            accessibilityLabel="Add Titan parameters"
-            style={styles.moreParams}
-          >
-            <Ionicons name="add" size={16} color={t.accent} />
-            <Text style={[styles.inlineAction, { color: t.accent }]}>Parameters</Text>
-          </Pressable>
-        )}
       </View>
 
       {(error || urlTooLong) && (
@@ -401,16 +318,6 @@ const styles = StyleSheet.create({
   },
   fieldInner: { flex: 1, height: 44, fontSize: 14, padding: 0 },
   iconBtn: { width: 34, height: 34, alignItems: 'center', justifyContent: 'center' },
-  optionRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 4,
-    paddingVertical: 2,
-  },
-  optionLeft: { flexDirection: 'row', alignItems: 'center', gap: 12 },
-  optionLabel: { fontSize: 14, fontWeight: '500' },
-  moreParams: { flexDirection: 'row', alignItems: 'center', gap: 4, alignSelf: 'flex-start', paddingHorizontal: 2 },
   error: { fontSize: 13, paddingHorizontal: 4 },
   actions: { flexDirection: 'row', justifyContent: 'flex-end', alignItems: 'center', gap: 8, marginTop: 2 },
 });

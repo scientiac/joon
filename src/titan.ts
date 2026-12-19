@@ -124,26 +124,6 @@ export function companionGeminiUrl(titanUrl: string): string {
   return 'gemini:' + url.slice('titan:'.length);
 }
 
-/** Format extra parameters as a semicolon-separated string for editing (e.g. `append;lang=en`). */
-export function formatTitanParams(params: TitanParam[]): string {
-  return params.map((p) => (p.value === null ? p.key : `${p.key}=${p.value}`)).join('; ');
-}
-
-/** Parse a user-entered parameter string (e.g. `append; lang=en; delete`) into `TitanParam[]`. */
-export function parseTitanParams(text: string): TitanParam[] {
-  const out: TitanParam[] = [];
-  for (const raw of text.split(';')) {
-    const part = raw.trim();
-    if (!part) continue;
-    const eq = part.indexOf('=');
-    const key = stripControls(eq < 0 ? part : part.slice(0, eq)).trim();
-    if (!key || RESERVED_PARAMS.has(key.toLowerCase())) continue;
-    const value = eq < 0 ? null : stripControls(part.slice(eq + 1));
-    out.push({ key, value });
-  }
-  return out;
-}
-
 /** Smart default MIME type, matching Lagrange: .gmi → text/gemini, text → text/plain. */
 export function defaultTitanMime(
   url: string,

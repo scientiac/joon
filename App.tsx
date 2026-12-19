@@ -2039,12 +2039,6 @@ function Browser({ home }: { home: string }) {
     [titanTokens],
   );
 
-  const loadTitanExisting = useCallback(() => {
-    const cur = titanTargetRef.current;
-    if (!cur) return;
-    prefetchTitanExisting(cur, true);
-  }, [prefetchTitanExisting]);
-
   const uploadTitan = useCallback(
     async (draft: TitanDraft) => {
       const target = titanTargetRef.current;
@@ -2408,7 +2402,6 @@ function Browser({ home }: { home: string }) {
         titanPrefetchError={titanPrefetchError}
         onTitanDraftChange={onTitanDraftChange}
         onTitanSaveSiteToken={saveTitanSiteToken}
-        onTitanLoadExisting={loadTitanExisting}
         onTitanUpload={uploadTitan}
         titanSending={titanSending}
         onOpen={openNav}
