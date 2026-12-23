@@ -524,7 +524,20 @@ function Browser({ home }: { home: string }) {
           // A failure on top of a page: say so in a toast and keep the page.
           setToast({ id, url, ...describeStatus(res.status, res.meta), full: `${res.status} ${res.meta}`.trim() });
         } else {
-          show({ id, url: res.url, state: 'done', res, restoreY }, mode, instant);
+          const cur = pageRef.current;
+          const same =
+            mode === 'reload' &&
+            cur?.state === 'done' &&
+            !cur.cached &&
+            !cur.stream &&
+            cur.url === res.url &&
+            cur.res.status === res.status &&
+            cur.res.meta === res.meta &&
+            cur.res.body === res.body &&
+            (cur.res.bodyBase64 ?? null) === (res.bodyBase64 ?? null);
+          if (!same) {
+            show({ id, url: res.url, state: 'done', res, restoreY }, mode, instant);
+          }
           putCached(res);
           if (res.status >= 20 && res.status < 30) {
             if (closeOnSuccess.current) {
