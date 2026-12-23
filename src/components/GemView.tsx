@@ -112,6 +112,7 @@ export const GemView = memo(
       atEndSV.set(end ? 1 : 0);
     };
     const list = useAnimatedRef<FlatList<Line>>();
+    const vScroll = useRef<any>(null);
     const restored = useRef(!restoreY);
     // A page returning to a saved position stays invisible until it's scrolled
     // there, then fades in: no flash of the top of the page, no visible jump.
@@ -162,10 +163,59 @@ export const GemView = memo(
       () => ({ t, pageHost, visited, media, onMedia, onView, onLink, onLinkMenu, onSaveFile, find, onSelectText }),
       [t, pageHost, visited, media, onMedia, onView, onLink, onLinkMenu, onSaveFile, find, onSelectText],
     );
+    const gopherPage = lines.length > 0 && lines.every((l) => (l as any).gopher || l.kind === 'notice');
     const renderItem = useCallback(
       ({ item, index }: { item: Line; index: number }) => <GemLine line={item} index={index} ctx={ctx} />,
       [ctx],
     );
+
+    if (gopherPage) {
+      return (
+        <Animated.View style={[styles.fill, { opacity: ready ? 1 : 0 }, streamWrapStyle]}>
+          <Animated.ScrollView
+            ref={vScroll as any}
+            onScroll={onScroll}
+            scrollEventThrottle={16}
+            contentContainerStyle={[styles.content, contentStyle]}
+            onLayout={(e) => {
+              viewH.current = e.nativeEvent.layout.height;
+              reportFits();
+            }}
+            onContentSizeChange={(_, h) => {
+              contentH.current = h;
+              contentHSV.set(h);
+              reportFits();
+              if (!restored.current && restoreY && h > restoreY) {
+                restored.current = true;
+                vScroll.current?.scrollTo?.({ y: restoreY, animated: false });
+                requestAnimationFrame(() => setReady(true));
+              } else if (!restored.current && !restoreY) {
+                restored.current = true;
+                setReady(true);
+              }
+            }}
+            refreshControl={
+              <RefreshControl
+                refreshing={refreshing}
+                onRefresh={onRefresh}
+                enabled={canRefresh}
+                progressViewOffset={insets.top}
+                colors={[t.accent]}
+                progressBackgroundColor={t.chrome}
+              />
+            }
+          >
+            <PreScroll style={styles.gopherPageScroll} label="Gopher page">
+              <View style={[styles.gopherPageWrap, { backgroundColor: t.surface, borderColor: t.border }]}>
+                {lines.map((item, index) => (
+                  <GopherRow key={index} line={item} index={index} ctx={ctx} />
+                ))}
+              </View>
+            </PreScroll>
+          </Animated.ScrollView>
+        </Animated.View>
+      );
+    }
 
     return (
       <Animated.View style={[styles.fill, { opacity: ready ? 1 : 0 }, streamWrapStyle]}>
@@ -238,7 +288,23 @@ export const GemView = memo(
  * (12 dp across before 8 dp down). Blocks that fit don't pan at all, so tab swipes
  * still work over them. Once a block does pan, it takes the drag from the tab swipe.
  */
-function PreScroll({ style, label, children }: { style: object; label?: string; children: React.ReactNode }) {
+/**
+ * Sideways scrolling for wide preformatted text, without getting in the way of the page.
+ * A native horizontal scroll view grabs any drag that's even slightly sideways, so long
+ * blocks kept stealing vertical scrolls. Here the scroll view only lays the text out
+ * (no wrapping); a pan scrolls it, and only once the finger clearly moves sideways
+ * (12 dp across before 8 dp down). Blocks that fit don't pan at all, so tab swipes
+ * still work over them. Once a block does pan, it takes the drag from the tab swipe.
+ */
+function PreScroll({
+  style,
+  label,
+  children,
+}: {
+  style: object;
+  label?: string;
+  children: React.ReactNode;
+}) {
   const ref = useAnimatedRef<Animated.ScrollView>();
   const x = useSharedValue(0);
   const start = useSharedValue(0);
@@ -296,6 +362,71 @@ const HEADINGS = {
   3: { size: 16, line: 24, weight: '500' },
 } as const;
 
+function gopherRowHeight(t: Theme) {
+  return Math.round(14 * t.scale * 1.45);
+}
+
+function GopherRow({ line, index, ctx }: { line: Line; index: number; ctx: Ctx }) {
+  const { t, visited } = ctx;
+  const s = t.scale;
+  const h = gopherRowHeight(t);
+  const text = line.kind === 'link' ? line.label : (line as any).text ?? '';
+  const shown = text === '' ? ' ' : text;
+  const isLink = line.kind === 'link';
+  const href = isLink ? (line.href ?? line.url) : '';
+  const scheme = href.split(':')[0].toLowerCase();
+  const icon: LinkIcon | null = !isLink
+    ? null
+    : scheme === 'gopher' || scheme === 'gophers'
+      ? gopherIcon(href)
+      : scheme === 'finger'
+        ? { set: 'mci', name: 'hand-pointing-right' }
+        : { set: 'ion', name: scheme === 'gemini' ? 'arrow-forward' : scheme === 'mailto' ? 'mail-outline' : 'globe-outline' };
+  const isVisited = isLink && visited.has(visitKey(href));
+
+  const content = (
+    <>
+      <View style={[styles.gopherIconCell, { width: Math.ceil(24 * s), height: h }, isVisited && styles.visited]}>
+        {icon ? (
+          icon.set === 'mci' ? (
+            <MaterialCommunityIcons name={icon.name} size={13 * s} color={t.muted} />
+          ) : (
+            <Ionicons name={icon.name} size={12 * s} color={t.muted} />
+          )
+        ) : null}
+      </View>
+      <Text
+        numberOfLines={1}
+        ellipsizeMode="clip"
+        style={[styles.gopherLineText, { color: isLink ? t.accent : t.fg, fontSize: 14 * s, lineHeight: h }, isVisited && styles.visited]}
+      >
+        {hasAnsi(text) && !isLink ? <Ansi text={shown} t={t} /> : <Highlight text={shown} find={ctx.find} index={index} t={t} />}
+      </Text>
+    </>
+  );
+
+  if (isLink) {
+    return (
+      <Pressable
+        onPress={() => ctx.onLink(href)}
+        onLongPress={(e) => ctx.onLinkMenu(href, line.label, { x: e.nativeEvent.pageX, y: e.nativeEvent.pageY })}
+        android_ripple={{ color: t.ripple }}
+        accessibilityRole="link"
+        accessibilityHint={href}
+        style={[styles.gopherRow, { minHeight: h }]}
+      >
+        {content}
+      </Pressable>
+    );
+  }
+
+  return (
+    <Pressable onLongPress={() => ctx.onSelectText?.(index)} style={[styles.gopherRow, { minHeight: h }]}>
+      {content}
+    </Pressable>
+  );
+}
+
 const GemLine = memo(function GemLine({ line, index, ctx }: { line: Line; index: number; ctx: Ctx }) {
   const { t } = ctx;
   const hi = (text: string) => <Highlight text={text} find={ctx.find} index={index} t={t} />;
@@ -348,13 +479,15 @@ const GemLine = memo(function GemLine({ line, index, ctx }: { line: Line; index:
               <EmojiText text={line.alt} monochrome={t.monochromeEmoji} />
             </Text>
           )}
-          <PreScroll style={[styles.preBox, { backgroundColor: t.surface }]} label={line.alt || undefined}>
-            <Text
-              onLongPress={() => ctx.onSelectText?.(index)}
-              style={[styles.pre, { color: t.fg, fontSize: 13 * s, lineHeight: Math.round(13 * s * 1.3) }]}
-            >
-              {hasAnsi(line.text) ? <Ansi text={line.text} t={t} /> : hi(line.text)}
-            </Text>
+          <PreScroll style={styles.gopherPageScroll} label={line.alt || undefined}>
+            <View style={[styles.gopherPageWrap, { backgroundColor: t.surface, borderColor: t.border }]}>
+              <Text
+                onLongPress={() => ctx.onSelectText?.(index)}
+                style={[styles.gopherLineText, { color: t.fg, fontSize: 14 * s, lineHeight: Math.round(14 * s * 1.45), paddingHorizontal: 12 }]}
+              >
+                {hasAnsi(line.text) ? <Ansi text={line.text} t={t} /> : hi(line.text)}
+              </Text>
+            </View>
           </PreScroll>
         </View>
       );
@@ -447,7 +580,8 @@ function LinkLine({
   const host = smol ? displayUrl(href).host : '';
   const otherCapsule = smol && host !== ctx.pageHost;
   const visited = ctx.visited.has(visitKey(href));
-  const leading = t.emojiLinkIcons ? splitLeadingEmoji(line.label) : null;
+  const gopher = !!line.gopher;
+  const leading = !gopher && t.emojiLinkIcons ? splitLeadingEmoji(line.label) : null;
   const label = leading ? leading.rest : line.label;
   const icon: LinkIcon =
     scheme === 'gopher' || scheme === 'gophers'
@@ -467,6 +601,16 @@ function LinkLine({
                     ? 'mail-outline'
                     : 'globe-outline',
           };
+  const gopherBody: TextStyle = {
+    color: t.fg,
+    fontSize: 13 * t.scale,
+    lineHeight: Math.round(13 * t.scale * 1.3),
+    fontFamily: MONO,
+  };
+
+  if (gopher) {
+    return <View />; // gopher menus render via GopherContentLine/GopherIconCell
+  }
 
   return (
     <View>
@@ -654,8 +798,20 @@ const styles = StyleSheet.create({
   quote: { borderLeftWidth: 3, paddingLeft: 14, marginVertical: 6 },
   preWrap: { marginVertical: 8 },
   alt: { fontSize: 12, marginBottom: 4, marginLeft: 4 },
-  preBox: { borderRadius: 12 },
+  preBox: { borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, overflow: 'hidden' },
   pre: { fontFamily: MONO, padding: 14, includeFontPadding: false },
+  gopherRow: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 8 },
+  gopherIconCell: { alignItems: 'center', justifyContent: 'center', marginRight: 8 },
+  gopherTextHit: { justifyContent: 'center' },
+  gopherLineText: { fontFamily: MONO, includeFontPadding: false },
+  gopherPageScroll: { flexGrow: 1 },
+  gopherPageWrap: {
+    minWidth: '100%',
+    borderRadius: 12,
+    borderWidth: StyleSheet.hairlineWidth,
+    overflow: 'hidden',
+    paddingVertical: 10,
+  },
   file: { flexDirection: 'row', alignItems: 'center', gap: 14, padding: 16, borderRadius: 16, marginVertical: 12 },
   fileName: { fontSize: 16, fontWeight: '500' },
 });

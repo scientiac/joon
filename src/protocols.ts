@@ -141,26 +141,24 @@ export function parseGopherMenu(body: string, baseUrl?: string): Line[] {
   const baseHP = baseUrl ? hostPortOf(baseUrl, 70) : null;
   const out: Line[] = [];
   let info: string[] = [];
-  const flush = () => {
-    if (info.length) out.push({ kind: 'pre', text: info.join('\n'), alt: '' });
-    info = [];
-  };
   for (const raw of body.split(/\r?\n/)) {
     if (raw === '.') break;
-    if (!raw) continue;
+    if (!raw) {
+      out.push({ kind: 'text', text: '', gopher: true });
+      continue;
+    }
     const type = raw[0];
     const [display = '', selector = '', host = '', port = '70'] = raw.slice(1).split('\t');
     if (type === 'i' || type === '3' || type === '8' || type === 'T' || type === '+') {
-      info.push(display);
+      out.push({ kind: 'text', text: display, gopher: true });
       continue;
     }
-    flush();
     if (type === 'h' && selector.startsWith('URL:')) {
-      out.push({ kind: 'link', url: selector.slice(4), href: selector.slice(4), label: display });
+      out.push({ kind: 'link', url: selector.slice(4), href: selector.slice(4), label: display, gopher: true });
       continue;
     }
     if (!host) {
-      info.push(display);
+      out.push({ kind: 'text', text: display, gopher: true });
       continue;
     }
     const sel = selector.split('/').map(encodeURIComponent).join('/');
@@ -169,9 +167,8 @@ export function parseGopherMenu(body: string, baseUrl?: string): Line[] {
       baseSecure && baseHP && host.toLowerCase() === baseHP.host.toLowerCase() && itemPort === baseHP.port;
     const scheme = sameHost ? 'gophers' : 'gopher';
     const href = `${scheme}://${host}${port && port !== '70' ? ':' + port : ''}/${type}${sel}`;
-    out.push({ kind: 'link', url: href, href, label: display });
+    out.push({ kind: 'link', url: href, href, label: display, gopher: true });
   }
-  flush();
   return out;
 }
 

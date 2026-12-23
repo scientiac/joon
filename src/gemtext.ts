@@ -1,10 +1,10 @@
 export type Line =
-  | { kind: 'text'; text: string }
-  | { kind: 'link'; url: string; label: string; href?: string } // href: resolved absolute URL
+  | { kind: 'text'; text: string; gopher?: boolean }
+  | { kind: 'link'; url: string; label: string; href?: string; gopher?: boolean } // href: resolved absolute URL
   | { kind: 'heading'; level: 1 | 2 | 3; text: string }
   | { kind: 'list'; text: string }
   | { kind: 'quote'; text: string }
-  | { kind: 'pre'; text: string; alt: string }
+  | { kind: 'pre'; text: string; alt: string; gopher?: boolean }
   // Not gemtext: produced by the app for non-text responses.
   | { kind: 'notice'; text: string } // e.g. "Saved copy · 2 h ago"
   | { kind: 'welcome' } // the built-in new-tab page
