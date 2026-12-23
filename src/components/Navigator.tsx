@@ -127,6 +127,7 @@ type Props = {
   toast?: Toast;
   onToastRetry: () => void;
   onToastDismiss: () => void;
+  streamOffer?: { label: string; onPress: () => void };
   onStop: () => void; // abandon a slow load
   selecting: boolean; // select-text mode: hides the capsule-home pill
   onSelectText: () => void;
@@ -179,11 +180,13 @@ export const Navigator = memo(function Navigator(p: Props) {
   const [measured, setMeasured] = useState<{ section: Section; height: number } | null>(null);
 
   const openV = useSharedValue(0);
-  const siteV = useSharedValue(0); // 0 = circle, 1 = expanded with capsule-home pill
+  const siteV = useSharedValue(0); // 0 = circle, 1 = expanded with a small pill
   const homeW = useSharedValue(0);
   const siteHomeActive = !!p.siteHome && !p.selecting;
+  const streamActive = !!p.streamOffer && !p.selecting;
   const hasSiteHome = useSharedValue(siteHomeActive ? 1 : 0);
-  const [atEndShown, setAtEndShown] = useState(false);
+  const hasStream = useSharedValue(streamActive ? 1 : 0);
+  const [pillShown, setPillShown] = useState(false);
   const toastV = useSharedValue(0);
   const [shownToast, setShownToast] = useState<Toast | undefined>(p.toast); // kept while it shrinks away
   const [toastExpanded, setToastExpanded] = useState(false);
@@ -239,16 +242,24 @@ export const Navigator = memo(function Navigator(p: Props) {
     },
   );
 
-  // Capsule-home pill: expands out of the circle at the bottom of a page (or when it fits on screen).
+  // A small pill beside the circle: the live-stream offer, or the capsule-home hint at
+  // the bottom of a page (or when it fits on screen). Never the full navigator row.
   useEffect(() => {
     hasSiteHome.set(siteHomeActive ? 1 : 0);
   }, [siteHomeActive, hasSiteHome]);
+  useEffect(() => {
+    hasStream.set(streamActive ? 1 : 0);
+  }, [streamActive, hasStream]);
   useAnimatedReaction(
-    () => (hasSiteHome.get() && homeW.get() > 0 ? p.atEnd.get() : 0),
+    () => {
+      if (homeW.get() <= 0) return 0;
+      if (hasStream.get()) return 1;
+      return hasSiteHome.get() ? p.atEnd.get() : 0;
+    },
     (val, prev) => {
       if (val !== prev) {
         siteV.set(withSpring(val, PHASE));
-        scheduleOnRN(setAtEndShown, val > 0.5);
+        scheduleOnRN(setPillShown, val > 0.5);
       }
     },
   );
@@ -501,36 +512,55 @@ export const Navigator = memo(function Navigator(p: Props) {
               </View>
             </Animated.View>
 
-            {siteHomeActive && p.siteHome && (
+            {(streamActive ? !!p.streamOffer : siteHomeActive && !!p.siteHome) && (
               <Animated.View
-                pointerEvents={!open && atEndShown ? 'auto' : 'none'}
+                pointerEvents={!open && pillShown ? 'auto' : 'none'}
                 style={[styles.siteHome, { maxWidth: W - COLLAPSED - PAD }, siteHomeStyle]}
               >
                 <View
                   onLayout={(e) => homeW.set(e.nativeEvent.layout.width)}
                   style={[styles.siteHomeClip, { backgroundColor: t.surface }]}
                 >
-                  <Pressable
-                    pressRetentionOffset={RETAIN}
-                    disabled={open || !atEndShown}
-                    onPress={() => p.onSiteHome(p.siteHome!.url)}
-                    onLongPress={(e) =>
-                      p.onSiteHomeMenu(p.siteHome!.url, p.siteHome!.label, {
-                        x: e.nativeEvent.pageX,
-                        y: e.nativeEvent.pageY,
-                      })
-                    }
-                    android_ripple={{ color: t.ripple }}
-                    accessibilityRole="button"
-                    accessibilityLabel={`Go to ${p.siteHome.label} home`}
-                    accessibilityHint="Long-press for link options"
-                    style={styles.siteHomeButton}
-                  >
-                    <Ionicons name="planet-outline" size={16} color={t.accent} />
-                    <Text numberOfLines={1} style={[styles.siteHomeText, { color: t.fg }]}>
-                      {p.siteHome.label}
-                    </Text>
-                  </Pressable>
+                  {streamActive && p.streamOffer ? (
+                    <Pressable
+                      pressRetentionOffset={RETAIN}
+                      disabled={open || !pillShown}
+                      onPress={p.streamOffer.onPress}
+                      android_ripple={{ color: t.ripple }}
+                      accessibilityRole="button"
+                      accessibilityLabel={p.streamOffer.label}
+                      style={styles.siteHomeButton}
+                    >
+                      <Ionicons name="radio-outline" size={16} color={t.accent} />
+                      <Text numberOfLines={1} style={[styles.siteHomeText, { color: t.fg }]}>
+                        {p.streamOffer.label}
+                      </Text>
+                    </Pressable>
+                  ) : (
+                    p.siteHome && (
+                      <Pressable
+                        pressRetentionOffset={RETAIN}
+                        disabled={open || !pillShown}
+                        onPress={() => p.onSiteHome(p.siteHome!.url)}
+                        onLongPress={(e) =>
+                          p.onSiteHomeMenu(p.siteHome!.url, p.siteHome!.label, {
+                            x: e.nativeEvent.pageX,
+                            y: e.nativeEvent.pageY,
+                          })
+                        }
+                        android_ripple={{ color: t.ripple }}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Go to ${p.siteHome.label} home`}
+                        accessibilityHint="Long-press for link options"
+                        style={styles.siteHomeButton}
+                      >
+                        <Ionicons name="planet-outline" size={16} color={t.accent} />
+                        <Text numberOfLines={1} style={[styles.siteHomeText, { color: t.fg }]}>
+                          {p.siteHome.label}
+                        </Text>
+                      </Pressable>
+                    )
+                  )}
                 </View>
               </Animated.View>
             )}
@@ -858,6 +888,22 @@ const styles = StyleSheet.create({
   focusRing: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, borderRadius: BTN / 2, borderWidth: 2 },
   highlight: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, borderRadius: BTN / 2 },
   input: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, paddingHorizontal: 18, fontSize: 15 },
+  streamSection: { paddingHorizontal: 16, paddingTop: 10, paddingBottom: 16, gap: 8 },
+  streamTitle: { fontSize: 16, fontWeight: '500' },
+  streamDetail: { fontSize: 14, lineHeight: 20 },
+  streamAction: {
+    marginTop: 6,
+    minHeight: 44,
+    borderRadius: 22,
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    alignSelf: 'flex-start',
+  },
+  streamActionLabel: { fontSize: 14, fontWeight: '500' },
   displayRow: { flex: 1, flexDirection: 'row', alignItems: 'center', paddingRight: 4 },
   display: {
     flex: 1,

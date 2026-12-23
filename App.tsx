@@ -303,6 +303,7 @@ function Browser({ home }: { home: string }) {
   const [menu, setMenu] = useState<LinkTarget | null>(null);
   // Select-text mode: the page as one selectable text (see SelectView); null = off.
   const [selectAt, setSelectAt] = useState<{ y: number; line?: number } | null>(null);
+  const [streamOffer, setStreamOffer] = useState<{ id: number; url: string } | null>(null);
   const [findQuery, setFindQuery] = useState('');
   const [findIndex, setFindIndex] = useState(0);
   const [tabs, setTabs] = useState<TabState[]>([
@@ -321,7 +322,6 @@ function Browser({ home }: { home: string }) {
   const offeredFor = useRef(0); // the request the "keeps streaming" offer is about
   const sideScroll = useRef<{ id: number; y: number } | null>(null); // split: the other pane's scroll
   const splitOnRef = useRef(false); // split view is showing (read by activate, defined before it)
-  const canSplitRef = useRef(false); // wide enough for split view (set where the layout is known)
   const openLiveRef = useRef<(url: string) => void>(() => {});
   const streamVersion = useStreamVersion(); // live streams re-render their page as text arrives
   const openRef = useRef(false);
@@ -431,8 +431,12 @@ function Browser({ home }: { home: string }) {
           mediaCache.current = {}; // a new page: its media start afresh
           lastY.set(next.restoreY ?? 0);
           pageFits.current = false;
-          atEndTarget.set(0);
-          atEnd.set(0);
+          // Tab restores/focus switches re-show an existing page: keep the at-end state so
+          // the small bottom pill doesn't collapse and expand for a frame.
+          if (!(mode === 'back' && instant)) {
+            atEndTarget.set(0);
+            atEnd.set(0);
+          }
           showNav();
         },
         instant,
@@ -464,36 +468,33 @@ function Browser({ home }: { home: string }) {
       setLoadingUrl(url);
       setInput(null);
       setCertRequest(null);
+      setStreamOffer(null);
+      offeredFor.current = 0;
       // A page still arriving after a few seconds may never end (a chat room's stream).
       // Offer to open it live in its own tab. Natively only once the server has started
       // answering; the dev bridge can't tell, so there it's just slow.
       let received = 0;
+      let done = false;
       const offer = url.startsWith('gemini://')
         ? setTimeout(() => {
-            if (id !== reqId.current || (transport === 'native' && !received)) return;
+            if (done || id !== reqId.current || (transport === 'native' && !received)) return;
             offeredFor.current = id;
-            setToast({
-              id,
-              url,
-              kind: 'offer',
-              icon: 'radio-outline',
-              title: 'This page keeps streaming',
-              detail: 'It may never finish loading.',
-              retry: false,
-              action: {
-                label: canSplitRef.current ? 'Open live beside' : 'Open live in new tab',
-                onPress: () => openLiveRef.current(url),
-              },
-            });
+            setStreamOffer({ id, url });
           }, STREAM_OFFER_MS)
         : null;
       const settled = () => {
+        if (done) return;
+        done = true;
         if (offer) clearTimeout(offer);
-        setToast((current) => (current?.kind === 'offer' && current.id === id ? null : current));
+        if (offeredFor.current === id) {
+          offeredFor.current = 0;
+          setStreamOffer((cur) => (cur?.id === id ? null : cur));
+        }
       };
       try {
         const res = await fetchAny(url, clientCertFor, (bytes) => (received = bytes));
         if (id !== reqId.current) return;
+        const wasOffered = offeredFor.current === id;
         settled();
         // Requests keep the current page on screen and ask inside the navigator.
         if (res.status >= 30 && res.status < 40 && isTitanUrl(res.url)) {
@@ -524,6 +525,14 @@ function Browser({ home }: { home: string }) {
           // A failure on top of a page: say so in a toast and keep the page.
           setToast({ id, url, ...describeStatus(res.status, res.meta), full: `${res.status} ${res.meta}`.trim() });
         } else {
+          if (wasOffered) {
+            // A long Gemini response was offered as a live stream. If it finishes on its
+            // own, don't replace the page with a possibly incomplete snapshot.
+            loadingUrlRef.current = null;
+            setLoadingUrl(null);
+            setRefreshing(false);
+            return;
+          }
           const cur = pageRef.current;
           const same =
             mode === 'reload' &&
@@ -559,9 +568,10 @@ function Browser({ home }: { home: string }) {
         }
       } catch (e: any) {
         if (id !== reqId.current) return;
-        if (offer) clearTimeout(offer);
-        if (offeredFor.current === id) {
-          // A stream timing out: the offer to open it live says it better than an error.
+        const wasOffered = offeredFor.current === id;
+        settled();
+        if (wasOffered || e?.name === 'AbortError') {
+          // An offered stream ended/timed out: don't replace the page or show an error.
           loadingUrlRef.current = null;
           setLoadingUrl(null);
           setRefreshing(false);
@@ -888,10 +898,11 @@ function Browser({ home }: { home: string }) {
   /** Stop a slow load: abandon the request and keep the page you're on. */
   const stopLoading = useCallback(() => {
     reqId.current++;
+    offeredFor.current = 0;
+    setStreamOffer(null);
     loadingUrlRef.current = null;
     setLoadingUrl(null);
     setRefreshing(false);
-    setToast((current) => (current?.kind === 'offer' ? null : current));
   }, []);
 
   const reload = useCallback(async () => {
@@ -1229,7 +1240,6 @@ function Browser({ home }: { home: string }) {
   const gutter = useSharedValue(GUTTER); // the divider's width (folds away as a pane closes)
   const [ratio, setRatio] = useState(0.5); // the same, committed (for layout maths in JS)
   const canSplit = screenW >= SPLIT_MIN;
-  canSplitRef.current = canSplit;
   // Which tab sits in each pane. A tab switched to from outside the split takes the
   // focused pane's place: until the effect below records that, resolve it here from the
   // previously active tab's side, so no frame shows the wrong layout.
@@ -2429,6 +2439,14 @@ function Browser({ home }: { home: string }) {
         toast={toast ?? undefined}
         onToastRetry={retryToast}
         onToastDismiss={dismissToast}
+        streamOffer={
+          streamOffer && loadingUrl === streamOffer.url
+            ? {
+                label: canSplit ? 'Open live beside' : 'Open live in new tab',
+                onPress: () => openLiveRef.current(streamOffer.url),
+              }
+            : undefined
+        }
         onStop={stopLoading}
         selecting={selectAt !== null}
         onSelectText={enterSelect}
