@@ -308,6 +308,9 @@ export function ImageViewer({
   const tx = useSharedValue(0);
   const ty = useSharedValue(0);
   const start = useSharedValue({ scale: 1, x: 0, y: 0 });
+  // 0 = undecided, 1 = horizontal, 2 = vertical. Locks panning to the dominant
+  // axis so a mostly-vertical drag doesn't drift sideways (and vice versa).
+  const panAxis = useSharedValue(0);
 
   const settle = { duration: 280, dampingRatio: 1 };
   // Keep the zoomed image covering the screen: no dragging it off into black.
@@ -335,6 +338,7 @@ export function ImageViewer({
     onBegin: () => {
       'worklet';
       start.set({ scale: scale.get(), x: tx.get(), y: ty.get() });
+      panAxis.set(0);
     },
     onUpdate: (e) => {
       'worklet';
@@ -361,8 +365,21 @@ export function ImageViewer({
     onUpdate: (e) => {
       'worklet';
       if (scale.get() <= 1) return; // nothing to look around at 1x
-      tx.set(start.get().x + e.translationX);
-      ty.set(start.get().y + e.translationY);
+      const from = start.get();
+      const dx = e.translationX;
+      const dy = e.translationY;
+      const adx = Math.abs(dx);
+      const ady = Math.abs(dy);
+      // Lock to the dominant axis once the drag is intentional, so a vertical
+      // scroll doesn't drift sideways. A small slop ignores tiny jitter.
+      if (panAxis.get() === 0 && Math.max(adx, ady) > 6) {
+        panAxis.set(adx > ady * 1.2 ? 1 : ady > adx * 1.2 ? 2 : 0);
+      }
+      const axis = panAxis.get();
+      const nx = axis === 2 ? from.x : from.x + dx;
+      const ny = axis === 1 ? from.y : from.y + dy;
+      tx.set(nx);
+      ty.set(ny);
     },
     onDeactivate: (e) => {
       'worklet';
@@ -412,6 +429,7 @@ export function ImageViewer({
               cachePolicy="none"
               recyclingKey="viewer"
               autoplay
+              allowDownscaling={false}
               onLoad={(e) => {
                 const { width, height } = e.source;
                 if (!width || !height) return;
