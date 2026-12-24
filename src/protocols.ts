@@ -75,8 +75,8 @@ function sniff(base64: string, fallback: string): string {
   return fallback;
 }
 
-/** Text items end with a lone "." line; drop it. */
-const stripTerminator = (text: string) => text.replace(/\r?\n\.\r?\n?$/, '\n');
+/** Text items end with a lone "." line; drop it and its framing newline. */
+const stripTerminator = (text: string) => text.replace(/(?:\r?\n)?\.\r?\n?$/, '');
 
 async function fetchGopher(url: string): Promise<GeminiResponse> {
   const secure = parse(url).scheme === 'gophers';
@@ -124,7 +124,10 @@ export function parseGopherMenu(body: string, baseUrl?: string): Line[] {
   const baseHP = baseUrl ? hostPortOf(baseUrl, 70) : null;
   const out: Line[] = [];
   let info: string[] = [];
-  for (const raw of body.split(/\r?\n/)) {
+  const rows = body.split(/\r?\n/);
+  // split() adds a phantom row when an unterminated menu simply ends in CRLF.
+  if (rows[rows.length - 1] === '') rows.pop();
+  for (const raw of rows) {
     if (raw === '.') break;
     if (!raw) {
       out.push({ kind: 'text', text: '', gopher: true });
