@@ -37,6 +37,18 @@
             },
             {
               "scheme": "finger"
+            },
+            {
+              "scheme": "spartan"
+            },
+            {
+              "scheme": "nex"
+            },
+            {
+              "scheme": "guppy"
+            },
+            {
+              "scheme": "misfin"
             }
           ]
         },

@@ -132,6 +132,82 @@ class GeminiSocketModule : Module() {
     }
   }
 
+  // Guppy uses one UDP request followed by numbered, acknowledged response packets.
+  // Stop-and-wait keeps this implementation small; out-of-order packets are buffered
+  // so servers may still send a window without forcing duplicate retransmissions.
+  private fun guppy(host: String, port: Int, url: String, timeoutMs: Int): Map<String, Any?> {
+    val request = (url + "\r\n").toByteArray(Charsets.UTF_8)
+    require(request.size <= 2048) { "Guppy request is too long." }
+    java.net.DatagramSocket().use { socket ->
+      socket.connect(InetSocketAddress(host, port)) // filter replies to the selected peer
+      socket.soTimeout = 800
+      val remote = socket.remoteSocketAddress as InetSocketAddress
+      val started = System.nanoTime()
+      var firstHeader: String? = null
+      var firstSeq: Int? = null
+      var expected: Int? = null
+      var lastAck: Int? = null
+      var attempts = 0
+      var responseBytes = 0
+      val body = ByteArrayOutputStream()
+      val pending = java.util.TreeMap<Int, ByteArray>()
+      socket.send(java.net.DatagramPacket(request, request.size, remote))
+      while (System.nanoTime() - started < timeoutMs * 1_000_000L) {
+        val packetBytes = ByteArray(65535)
+        try {
+          val packet = java.net.DatagramPacket(packetBytes, packetBytes.size)
+          socket.receive(packet)
+          attempts = 0
+          val bytes = packet.data.copyOf(packet.length)
+          var split = -1
+          for (i in 1 until bytes.size) {
+            if (bytes[i - 1] == 13.toByte() && bytes[i] == 10.toByte()) { split = i + 1; break }
+          }
+          if (split < 0) continue
+          val header = String(bytes, 0, split - 2, Charsets.UTF_8)
+          val data = bytes.copyOfRange(split, bytes.size)
+          if (firstHeader == null && Regex("^[134](?: .*)?$").matches(header)) {
+            return mapOf("header" to header, "bodyBase64" to "")
+          }
+          val seq = header.substringBefore(' ').toIntOrNull() ?: continue
+          if (seq < 6 || seq > Int.MAX_VALUE) continue
+          if (firstHeader == null) {
+            val mime = header.substringAfter(' ', "").trim()
+            if (mime.isEmpty()) continue
+            firstHeader = header
+            firstSeq = seq
+            expected = seq
+          }
+          val ack = "$seq\r\n".toByteArray(Charsets.US_ASCII)
+          socket.send(java.net.DatagramPacket(ack, ack.size, remote))
+          lastAck = seq
+          val next = expected ?: continue
+          if (seq >= next) pending.putIfAbsent(seq, data)
+          while (true) {
+            val wanted = expected ?: break
+            val chunk = pending.remove(wanted) ?: break
+            val isEof = wanted != firstSeq && chunk.isEmpty()
+            if (!isEof) {
+              responseBytes += chunk.size
+              if (responseBytes > MAX_BYTES) throw IllegalStateException("Guppy response is too large (over 32 MB).")
+              body.write(chunk)
+            }
+            expected = wanted + 1
+            if (isEof) {
+              return mapOf("header" to firstHeader, "bodyBase64" to Base64.encodeToString(body.toByteArray(), Base64.NO_WRAP))
+            }
+          }
+        } catch (_: java.net.SocketTimeoutException) {
+          attempts++
+          if (attempts > 8) throw java.net.SocketTimeoutException("Guppy request timed out")
+          val retry = if (firstHeader == null) request else lastAck?.let { "$it\r\n".toByteArray(Charsets.US_ASCII) }
+          if (retry != null) socket.send(java.net.DatagramPacket(retry, retry.size, remote))
+        }
+      }
+      throw java.net.SocketTimeoutException("Guppy request timed out")
+    }
+  }
+
   // Activate Android's floating selection ActionMode (Copy/Share/Paste) and teardrop
   // handles on [start, end]. Calling Selection.setSelection() alone only highlights
   // text with no handles or toolbar. We wait until the EditText is attached, laid out,
@@ -544,11 +620,15 @@ class GeminiSocketModule : Module() {
       }
     }
 
+    AsyncFunction("guppy") { host: String, port: Int, url: String, timeoutMs: Int, promise: Promise ->
+      background(promise, "ERR_GUPPY") { guppy(host, port, url, timeoutMs) }
+    }
+
     // TLS TCP for Gophers (Gopher over TLS): send `payload`, read until EOF, and
     // return the server certificate info alongside text/base64 for TOFU pinning.
-    AsyncFunction("tcpTls") { host: String, port: Int, payload: String, timeoutMs: Int, promise: Promise ->
+    AsyncFunction("tcpTls") { host: String, port: Int, payload: String, timeoutMs: Int, certPem: String?, keyPem: String?, promise: Promise ->
       background(promise, "ERR_TCP_TLS") {
-        connect(anonymous, host, port, timeoutMs).use { s ->
+        connect(contextFor(certPem, keyPem), host, port, timeoutMs).use { s ->
           val info = certInfo(s)
           s.outputStream.apply { write(payload.toByteArray(Charsets.UTF_8)); flush() }
           val input = s.inputStream

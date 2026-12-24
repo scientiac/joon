@@ -106,7 +106,7 @@ async function rawRequest(
 export function normalizeUrl(input: string): string {
   const s = input.trim();
   if (!s) return s;
-  return s.includes('://') ? s : `gemini://${s}`;
+  return s.includes('://') || /^misfin:/i.test(s) ? s : `gemini://${s}`;
 }
 
 /** Address-bar text that isn't an address: a scheme has to start the whole input. */
@@ -115,7 +115,7 @@ export function isSearchQuery(input: string): boolean {
   if (!s) return false;
   // A scheme further in is just a word: "hello gopher://" or '"gemini://"' are
   // searches for those terms, not malformed addresses to open.
-  const scheme = /[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.exec(s);
+  const scheme = /[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.exec(s) ?? /^misfin:/i.exec(s);
   if (scheme) return scheme.index !== 0 || /\s/.test(s);
   if (/\s/.test(s)) return true;
   const host = s.split(/[/?#]/)[0];

@@ -64,12 +64,16 @@ declare class GeminiSocketModule extends NativeModule<Events> {
   cancelStream(id: string): void;
   /** Plain TCP (Gopher, Finger): send `payload`, read to EOF. */
   tcp(host: string, port: number, payload: string, timeoutMs: number): Promise<{ text: string; base64: string }>;
+  /** Guppy v0.4 UDP: fetch and acknowledge every response packet until EOF. */
+  guppy(host: string, port: number, url: string, timeoutMs: number): Promise<{ header: string; bodyBase64: string }>;
   /** TLS TCP (Gophers): send `payload`, read to EOF, returning server cert info for TOFU. */
   tcpTls(
     host: string,
     port: number,
     payload: string,
     timeoutMs: number,
+    certPem: string | null,
+    keyPem: string | null,
   ): Promise<{ text: string; base64: string; certFingerprint?: string | null; certExpires?: number | null }>;
   /** Activate Android's selection ActionMode + handles on a pre-selected range. */
   showSelectionHandles(viewTag: number, start: number, end: number): void;

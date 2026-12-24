@@ -47,6 +47,7 @@ import type { CertWarning } from './src/components/sections/TrustSection';
 import { hasAnsi } from './src/ansi';
 import { useBookmarks } from './src/bookmarks';
 import { fetchAny, fetchMedia, GOPHER_MENU, isBrowsable, parseGopherMenu } from './src/protocols';
+import { parseMisfinTarget, sendMisfin } from './src/protocols/misfin';
 import { CertChanged, trustCert } from './src/tofu';
 import { fontAssets } from './src/fonts';
 import { addressTarget, fetchGemini, resolveUrl, transport, type GeminiResponse } from './src/gemini';
@@ -245,8 +246,16 @@ function linesFor(page: Page | null): Line[] {
   }
   const mime = meta.toLowerCase();
   if (mime === GOPHER_MENU) return parseGopherMenu(body, page.url);
+  if (mime === 'application/x-nex-directory') {
+    return parseGemtext(body).map((line) => line.kind === 'link'
+      ? { ...line, href: resolveUrl(line.url, page.url), gopher: true }
+      : { kind: 'text', text: line.kind === 'text' ? line.text : line.kind === 'heading' || line.kind === 'list' || line.kind === 'quote' ? line.text : line.kind === 'pre' ? line.text : '', gopher: true });
+  }
   if (mime === '' || mime.startsWith('text/gemini')) {
-    return parseGemtext(body).map((l) => (l.kind === 'link' ? { ...l, href: resolveUrl(l.url, page.url) } : l));
+    const spartan = page.url.startsWith('spartan://');
+    return parseGemtext(body, { spartanPrompts: spartan }).map((l) =>
+      l.kind === 'link' ? { ...l, href: resolveUrl(l.url, page.url) } : l,
+    );
   }
   if (mime.startsWith('text/')) return [{ kind: 'pre', text: body, alt: '' }];
   if (bodyBase64 && mime.startsWith('image/')) return [{ kind: 'image', uri: dataUri(bodyBase64, meta) }];
@@ -285,6 +294,8 @@ function Browser({ home }: { home: string }) {
   const [titanTarget, setTitanTarget] = useState<TitanTarget | null>(null);
   const [titanDraft, setTitanDraft] = useState<TitanDraft | null>(null);
   const [titanSending, setTitanSending] = useState(false);
+  const [misfinTarget, setMisfinTarget] = useState<{ recipient: string; message: string } | null>(null);
+  const [misfinSending, setMisfinSending] = useState(false);
   const [titanLoadingExisting, setTitanLoadingExisting] = useState(false);
   const [titanPrefetchError, setTitanPrefetchError] = useState<string | null>(null);
   const titanDraftsRef = useRef<Map<string, TitanDraft>>(new Map());
@@ -465,8 +476,13 @@ function Browser({ home }: { home: string }) {
   );
 
   const openTitanRef = useRef<(url: string) => void>(() => {});
+  const openMisfinRef = useRef<(url: string) => void>(() => {});
   const load = useCallback(
     async (url: string, mode: LoadMode = 'push', instant?: boolean, from?: string[], restoreY?: number) => {
+      if (url.toLowerCase().startsWith('misfin:')) {
+        openMisfinRef.current(url);
+        return;
+      }
       if (isTitanUrl(url)) {
         openTitanRef.current(url);
         return;
@@ -763,6 +779,10 @@ function Browser({ home }: { home: string }) {
         openTitanRef.current(target);
         return;
       }
+      if (target.toLowerCase().startsWith('misfin:')) {
+        openMisfinRef.current(target);
+        return;
+      }
       // Gemini media links render inline via MediaCard -> toggleMedia directly. Links
       // reaching navigate (e.g. Gopher menus, history, bookmarks) open as their own page.
       if (!isBrowsable(target)) return openExternal(target);
@@ -770,6 +790,50 @@ function Browser({ home }: { home: string }) {
     },
     [pageUrl, load, collapseThen, openExternal],
   );
+
+  const openProtocolInput = useCallback(
+    (url: string, prompt: string) => {
+      setInput({ url, status: 10, meta: prompt });
+      openSection('input');
+    },
+    [openSection],
+  );
+
+  const openMisfin = useCallback((url: string) => {
+    try {
+      const target = parseMisfinTarget(url);
+      setMisfinTarget({ recipient: target.recipient, message: target.message });
+      setOpen(true);
+      setSection('misfin');
+    } catch (e: any) {
+      setToast({ id: Date.now(), url, ...describeError(e, url), full: String(e?.message ?? e) });
+    }
+  }, []);
+  openMisfinRef.current = openMisfin;
+
+  const onMisfinSend = useCallback(async (recipient: string, message: string, identityId: string) => {
+    setMisfinSending(true);
+    try {
+      const identity = await identities.clientCertForId(identityId);
+      if (!identity) throw new Error('Misfin identity key is unavailable.');
+      const res = await sendMisfin(recipient, message, identity);
+      if (res.status >= 20 && res.status < 30) {
+        setToast({ id: Date.now(), url: res.url, title: 'Message sent', detail: res.meta || recipient, full: `Message sent to ${recipient}`, retry: false, kind: 'info' });
+      } else if (res.status >= 60 && res.status < 70) {
+        setCertRequest({ url: res.url, status: res.status, meta: res.meta });
+        openSection('identities');
+      } else {
+        setToast({ id: Date.now(), url: res.url, ...describeStatus(res.status, res.meta), full: `${res.status} ${res.meta}`.trim() });
+      }
+    } catch (e: any) {
+      if (e instanceof CertChanged) {
+        setCertWarning({ host: e.host, known: e.known, fingerprint: e.fingerprint, expires: e.expires, url: `misfin://${recipient}` });
+        openSection('trust');
+      } else {
+        setToast({ id: Date.now(), url: `misfin://${recipient}`, ...describeError(e, recipient), full: String(e?.message ?? e) });
+      }
+    } finally { setMisfinSending(false); }
+  }, [identities, openSection]);
 
   const linkMenu = useCallback(
     (href: string, label: string, at: { x: number; y: number }) => setMenu({ href, label, at }),
@@ -949,23 +1013,25 @@ function Browser({ home }: { home: string }) {
   // back/forward history and scroll position, the visible page straight from the
   // page cache (no network wait). First launch loads home.
   useEffect(() => {
-    // Opened from a gemini://, titan://, gopher://, gophers:// or finger:// link in another app,
+    // Opened from a supported capsule link in another app,
     // or from text shared via Android's share sheet (ACTION_SEND).
     const shared = GeminiSocket?.getInitialSharedText?.() ?? null;
     const sharedTarget = shared ? addressTarget(shared, settings.searchEngine).url : null;
-    const validShared = sharedTarget && (isBrowsable(sharedTarget) || isTitanUrl(sharedTarget)) ? sharedTarget : null;
+    const validShared = sharedTarget && (isBrowsable(sharedTarget) || isTitanUrl(sharedTarget) || sharedTarget.toLowerCase().startsWith('misfin:')) ? sharedTarget : null;
     const unsupportedShared = sharedTarget && !validShared ? sharedTarget : null;
     const opened = Linking.getInitialURL()
-      .then((u) => (u && (isBrowsable(u) || isTitanUrl(u)) ? u : validShared))
+      .then((u) => (u && (isBrowsable(u) || isTitanUrl(u) || u.toLowerCase().startsWith('misfin:')) ? u : validShared))
       .catch(() => validShared);
     Promise.all([AsyncStorage.getItem(SESSION_KEY), opened])
       .then(([raw, link]) => {
         const titanLink = link && isTitanUrl(link) ? link : null;
-        const pageLink = titanLink ? null : link;
+        const misfinLink = link?.toLowerCase().startsWith('misfin:') ? link : null;
+        const pageLink = titanLink || misfinLink ? null : link;
         const saved = raw ? (JSON.parse(raw) as { tabs: SavedTab[]; active: number }) : null;
         if (!saved?.tabs?.length) {
           load(pageLink ?? home);
           if (titanLink) openTitanRef.current(titanLink);
+          else if (misfinLink) openMisfinRef.current(misfinLink);
           else if (!pageLink && unsupportedShared) {
             setToast({
               id: Date.now(),
@@ -992,6 +1058,7 @@ function Browser({ home }: { home: string }) {
         setForward(active.forward);
         openEntry({ url: active.url, scrollY: active.scrollY });
         if (titanLink) openTitanRef.current(titanLink);
+        else if (misfinLink) openMisfinRef.current(misfinLink);
         else if (!pageLink && unsupportedShared) {
           setToast({
             id: Date.now(),
@@ -1651,7 +1718,8 @@ function Browser({ home }: { home: string }) {
   searchEngineRef.current = settings.searchEngine;
   useEffect(() => {
     const sub = Linking.addEventListener('url', ({ url }) => {
-      if (isTitanUrl(url)) openTitanRef.current(url);
+      if (url.toLowerCase().startsWith('misfin:')) openMisfinRef.current(url);
+      else if (isTitanUrl(url)) openTitanRef.current(url);
       else if (isBrowsable(url)) newTabRef.current(url);
     });
     return () => sub.remove();
@@ -1663,7 +1731,8 @@ function Browser({ home }: { home: string }) {
       const trimmed = text?.trim();
       if (!trimmed) return;
       const target = addressTarget(trimmed, searchEngineRef.current).url;
-      if (isTitanUrl(target)) openTitanRef.current(target);
+      if (target.toLowerCase().startsWith('misfin:')) openMisfinRef.current(target);
+      else if (isTitanUrl(target)) openTitanRef.current(target);
       else if (isBrowsable(target)) newTabRef.current(target);
       else
         setToast({
@@ -2239,6 +2308,10 @@ function Browser({ home }: { home: string }) {
     (text: string) => {
       if (!text.trim()) return;
       const target = addressTarget(text, settings.searchEngine).url;
+      if (target.toLowerCase().startsWith('misfin:')) {
+        openMisfinRef.current(target);
+        return;
+      }
       if (isTitanUrl(target)) {
         openTitan(target);
         return;
@@ -2348,6 +2421,7 @@ function Browser({ home }: { home: string }) {
                     onMedia={live ? toggleMedia : noop}
                     onView={live ? setViewer : noop}
                     onLink={live ? navigate : noop}
+                    onInputRequest={live ? openProtocolInput : undefined}
                     onLinkMenu={live ? linkMenu : noop}
                     onSaveFile={live ? saveFile : noop}
                     onScroll={live ? onScroll : idleScroll}
@@ -2494,7 +2568,7 @@ function Browser({ home }: { home: string }) {
         t={t}
         open={open}
         section={section}
-        url={section === 'input' && input ? input.url : section === 'titan' && titanTarget ? titanTarget.url : navUrl}
+        url={section === 'input' && input ? input.url : section === 'titan' && titanTarget ? titanTarget.url : section === 'misfin' && misfinTarget ? `misfin://${misfinTarget.recipient}` : navUrl}
         loading={!!loadingUrl && !refreshing}
         bottom={insets.bottom + 12}
         navTop={navTopSV}
@@ -2525,6 +2599,10 @@ function Browser({ home }: { home: string }) {
         onTitanSaveSiteToken={saveTitanSiteToken}
         onTitanUpload={uploadTitan}
         titanSending={titanSending}
+        misfinTarget={misfinTarget ?? undefined}
+        misfinIdentities={identities.items}
+        misfinSending={misfinSending}
+        onMisfinSend={onMisfinSend}
         onOpen={openNav}
         onClose={close}
         onTouchClose={touchClose}

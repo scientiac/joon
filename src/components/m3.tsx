@@ -282,12 +282,16 @@ const progressStyles = StyleSheet.create({
   segment: { height: 4, borderRadius: 2 },
 });
 
-/** Dedicated icon per protocol (Gemini, Titan, Gopher, Gophers, Finger), matching link icons in pages. */
+/** Dedicated icon per protocol, matching link icons in pages. */
 export function SchemeIcon({ url, size, color }: { url: string; size: number; color: Color }) {
   const scheme = url.split(':')[0].toLowerCase();
   if (scheme === 'gopher' || scheme === 'gophers')
     return <MaterialCommunityIcons name="tunnel-outline" size={size} color={color} />;
   if (scheme === 'finger') return <MaterialCommunityIcons name="hand-pointing-right" size={size} color={color} />;
+  if (scheme === 'spartan') return <Ionicons name="shield-outline" size={size} color={color} />;
+  if (scheme === 'nex') return <Ionicons name="train-outline" size={size} color={color} />;
+  if (scheme === 'guppy') return <Ionicons name="water-outline" size={size} color={color} />;
+  if (scheme === 'misfin') return <Ionicons name="mail-outline" size={size} color={color} />;
   if (scheme === 'titan') return <Ionicons name="cloud-upload-outline" size={size} color={color} />;
   return <Ionicons name={scheme === 'gemini' ? 'planet-outline' : 'globe-outline'} size={size} color={color} />;
 }

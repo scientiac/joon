@@ -70,7 +70,7 @@ export function IdentitiesSection({ t, url, request, maxHeight, onChanged }: Pro
           <CreateForm
             t={t}
             onImport={importFile}
-            onCreate={async (name, years) => added(await ids.create(name, years))}
+            onCreate={async (name, years, misfinAddress) => added(await ids.create(name, years, misfinAddress))}
             onPaste={async (cert, key, name) => added(await ids.importPem(cert, key, name))}
           />
         )}
@@ -346,6 +346,7 @@ function IdentityRow({
 
       {expanded && (
         <View style={styles.detail}>
+          {identity.misfinAddress && <Text style={[styles.rowDetail, { color: t.accent }]}>Misfin · {identity.misfinAddress}</Text>}
           <View style={[styles.sites, { backgroundColor: t.bg }]}>
             {identity.scopes.length === 0 ? (
               <Text style={[styles.sitesEmpty, { color: t.muted }]}>Not active on any capsule</Text>
@@ -427,13 +428,14 @@ function CreateForm({
   onPaste,
 }: {
   t: Theme;
-  onCreate: (name: string, years: number) => Promise<void>;
+  onCreate: (name: string, years: number, misfinAddress?: string) => Promise<void>;
   onImport: () => void;
   onPaste: (cert: string, key: string, name?: string) => Promise<void>;
 }) {
   const [mode, setMode] = useState<'create' | 'paste'>('create');
   const [name, setName] = useState('');
   const [years, setYears] = useState<'1' | '5' | '20'>('5');
+  const [misfinAddress, setMisfinAddress] = useState('');
   const [certText, setCertText] = useState('');
   const [keyText, setKeyText] = useState('');
   const [busy, setBusy] = useState(false);
@@ -453,7 +455,7 @@ function CreateForm({
   const submit = () => {
     if (mode === 'create') {
       if (!name.trim()) return setError('Needs a username.');
-      return run(() => onCreate(name.trim(), Number(years)));
+      return run(() => onCreate(name.trim(), Number(years), misfinAddress.trim() || undefined));
     }
     // Either field may hold both blocks; read them together.
     return run(() => {
@@ -489,16 +491,28 @@ function CreateForm({
         returnKeyType={mode === 'create' ? 'done' : 'next'}
       />
       {mode === 'create' ? (
-        <Segmented
-          t={t}
-          value={years}
-          onChange={setYears}
-          options={[
-            ['1', '1 year'],
-            ['5', '5 years'],
-            ['20', '20 years'],
-          ]}
-        />
+        <>
+          <TextInput
+            disableFullscreenUI
+            value={misfinAddress}
+            onChangeText={setMisfinAddress}
+            autoCapitalize="none"
+            autoCorrect={false}
+            placeholder="Misfin address (optional)"
+            placeholderTextColor={t.muted}
+            style={[styles.field, { color: t.fg, backgroundColor: t.surface }]}
+          />
+          <Segmented
+            t={t}
+            value={years}
+            onChange={setYears}
+            options={[
+              ['1', '1 year'],
+              ['5', '5 years'],
+              ['20', '20 years'],
+            ]}
+          />
+        </>
       ) : (
         <>
           <TextInput

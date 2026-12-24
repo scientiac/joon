@@ -1,6 +1,6 @@
 export type Line =
   | { kind: 'text'; text: string; gopher?: boolean }
-  | { kind: 'link'; url: string; label: string; href?: string; gopher?: boolean } // href: resolved absolute URL
+  | { kind: 'link'; url: string; label: string; href?: string; gopher?: boolean; input?: boolean }
   | { kind: 'heading'; level: 1 | 2 | 3; text: string }
   | { kind: 'list'; text: string }
   | { kind: 'quote'; text: string }
@@ -14,7 +14,7 @@ export type Line =
   | { kind: 'file'; url: string; mime: string; base64: string };
 
 /** Parse text/gemini into typed lines. */
-export function parseGemtext(src: string): Line[] {
+export function parseGemtext(src: string, options: { spartanPrompts?: boolean } = {}): Line[] {
   const out: Line[] = [];
   let pre: string[] | null = null;
   let alt = '';
@@ -30,7 +30,11 @@ export function parseGemtext(src: string): Line[] {
       continue;
     }
     if (pre) pre.push(line);
-    else if (line.startsWith('=>')) {
+    else if (options.spartanPrompts && line.startsWith('=:')) {
+      const [url, ...rest] = line.slice(2).trim().split(/\s+/);
+      if (url) out.push({ kind: 'link', url, label: rest.join(' ') || 'Enter a response', input: true });
+      else out.push({ kind: 'text', text: line });
+    } else if (line.startsWith('=>')) {
       const [url, ...rest] = line.slice(2).trim().split(/\s+/);
       out.push({ kind: 'link', url, label: rest.join(' ') || url });
     } else if (line.startsWith('###')) out.push({ kind: 'heading', level: 3, text: line.slice(3).trim() });
