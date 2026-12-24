@@ -2,7 +2,7 @@ import * as Clipboard from 'expo-clipboard';
 import { useEffect, useMemo, useRef, type ComponentRef, type ReactNode } from 'react';
 import { findNodeHandle, ScrollView, StyleSheet, Text, TextInput, type ViewStyle } from 'react-native';
 import GeminiSocket from '../../modules/gemini-socket';
-import { hasAnsi, parseAnsi } from '../ansi';
+import { hasAnsi, parseAnsi, stripAnsi } from '../ansi';
 import { MONO, MONO_BOLD } from '../fonts';
 import type { Line } from '../gemtext';
 import { useBarOverride, type Theme } from '../theme';
@@ -188,21 +188,25 @@ function toSpans(
         );
         cursor = mark(i, cursor, line.text) + 1;
         break;
-      case 'link': // the label only: a capsule that wrote link text meant that text
+      case 'link': {
+        // the label only: a capsule that wrote link text meant that text
+        const label = hasAnsi(line.label) ? stripAnsi(line.label) : line.label;
         out.push(
           <Text key={i}>
             <Text style={{ color: t.accent, fontWeight: '500' }}>
-              <EmojiText text={line.label} monochrome={mono} />
+              {hasAnsi(line.label) ? ansiSpans(line.label, t) : <EmojiText text={line.label} monochrome={mono} />}
             </Text>
             {'\n'}
           </Text>,
         );
-        cursor = mark(i, cursor, line.label) + 1;
+        cursor = mark(i, cursor, label) + 1;
         break;
+      }
       case 'pre': {
         const plain = hasAnsi(line.text) ? plainAnsi(line.text) : line.text;
+        const fontSize = 14 * s;
         out.push(
-          <Text key={i} style={{ fontFamily: MONO, fontSize: 13 * s, lineHeight: Math.round(13 * s * 1.3) }}>
+          <Text key={i} style={{ fontFamily: MONO, fontSize, lineHeight: Math.floor(fontSize * 1.31) }}>
             {'\n'}
             {hasAnsi(line.text) ? ansiSpans(line.text, t) : <EmojiText text={line.text} monochrome={mono} />}
             {'\n\n'}
@@ -231,10 +235,7 @@ function toSpans(
   return { spans: out, range };
 }
 
-const plainAnsi = (text: string) =>
-  parseAnsi(text, false)
-    .map((span) => span.text)
-    .join('');
+const plainAnsi = stripAnsi;
 
 function ansiSpans(text: string, t: Theme): ReactNode[] {
   return parseAnsi(text, t.dark).map((span, i) => (

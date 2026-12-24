@@ -72,6 +72,9 @@ const ESCAPES = /\x1b\[([0-9;:?]*)([@-~])|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b
 
 export const hasAnsi = (s: string) => s.includes('\x1b');
 
+/** Drop ANSI escape sequences, leaving the visible text. */
+export const stripAnsi = (input: string) => (hasAnsi(input) ? input.replace(ESCAPES, '') : input);
+
 /** Split text into styled spans. Non-colour escapes (cursor moves etc.) are dropped. */
 export function parseAnsi(input: string, dark: boolean): AnsiSpan[] {
   const spans: AnsiSpan[] = [];

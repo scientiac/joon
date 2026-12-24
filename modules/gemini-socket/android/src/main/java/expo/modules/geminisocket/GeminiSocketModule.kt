@@ -1,5 +1,6 @@
 package expo.modules.geminisocket
 
+import android.content.Intent
 import android.graphics.Color
 import android.os.Build
 import android.text.Selection
@@ -19,6 +20,7 @@ import kotlinx.coroutines.launch
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.net.InetSocketAddress
+import java.net.SocketTimeoutException
 import java.security.KeyFactory
 import java.security.KeyPairGenerator
 import java.security.KeyStore
@@ -29,9 +31,12 @@ import java.security.cert.X509Certificate
 import java.security.spec.PKCS8EncodedKeySpec
 import java.nio.ByteBuffer
 import java.nio.CharBuffer
+import java.nio.charset.CharsetDecoder
 import java.nio.charset.CodingErrorAction
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 import javax.net.ssl.KeyManager
 import javax.net.ssl.KeyManagerFactory
 import javax.net.ssl.SSLContext
@@ -235,6 +240,47 @@ class GeminiSocketModule : Module() {
   // Open streams by id, so JS can close them (cancelStream).
   private val streams = ConcurrentHashMap<String, SSLSocket>()
 
+  // Sockets promoted from request() on idle timeout while waiting for JS to adopt them,
+  // so no bytes arriving during the promise -> render hand-off are lost.
+  private class PromotedStream(val socket: SSLSocket, val decoder: CharsetDecoder, val leftover: ByteBuffer)
+  private val pendingPromoted = ConcurrentHashMap<String, PromotedStream>()
+  private val promotedSeq = AtomicLong(0)
+  private val cleanup = Executors.newSingleThreadScheduledExecutor { r ->
+    Thread(r, "gemini-promoted-cleanup").apply { isDaemon = true }
+  }
+
+  private fun pumpStream(s: SSLSocket, decoder: CharsetDecoder, bytes: ByteBuffer, id: String) {
+    val chars = CharBuffer.allocate(16 * 1024)
+    val input = s.inputStream
+    while (true) {
+      val n = input.read(bytes.array(), bytes.position(), bytes.remaining())
+      if (n < 0) break
+      bytes.position(bytes.position() + n)
+      bytes.flip()
+      while (true) {
+        val result = decoder.decode(bytes, chars, false) // a split multi-byte character waits for its rest
+        chars.flip()
+        if (chars.hasRemaining()) sendEvent("onStream", mapOf("id" to id, "text" to chars.toString()))
+        chars.clear()
+        if (result.isUnderflow) break
+      }
+      bytes.compact()
+    }
+  }
+
+  // Shared text from Android's share sheet (ACTION_SEND). On cold start JS pulls it
+  // once via getInitialSharedText(); subsequent shares while running arrive via onSharedText.
+  private var initialSharedChecked = false
+  private var pendingSharedText: String? = null
+
+  private fun sharedTextOf(intent: Intent?): String? {
+    if (intent?.action != Intent.ACTION_SEND) return null
+    if (intent.type?.startsWith("text/") == false) return null
+    val text = intent.getStringExtra(Intent.EXTRA_TEXT)
+      ?: intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
+    return text?.trim()?.takeIf { it.isNotEmpty() }
+  }
+
   private fun contextFor(certPem: String?, keyPem: String?): SSLContext =
     if (certPem != null && keyPem != null) {
       SSLContext.getInstance("TLS").apply { init(keyManagersFor(certPem, keyPem), arrayOf(AcceptAll), SecureRandom()) }
@@ -253,21 +299,72 @@ class GeminiSocketModule : Module() {
     }
 
   // Read a Gemini/Titan response header and body from an already-connected TLS socket.
-  private fun readGeminiResponse(s: SSLSocket, certInfo: Map<String, Any?>, progressId: String?): Map<String, Any?> {
+  // When `allowPromote` is true and a 2x text/* response hits the idle timeout after
+  // sending its header (e.g. a chat stream), keep the socket open and hand back a
+  // `streamId` so JS can adopt the live connection without losing bytes or reconnecting.
+  private fun readGeminiResponse(
+    s: SSLSocket,
+    certInfo: Map<String, Any?>,
+    progressId: String?,
+    allowPromote: Boolean = false,
+  ): Map<String, Any?> {
     val input = s.inputStream
     val buf = ByteArrayOutputStream()
     val chunk = ByteArray(16 * 1024)
     var lastProgress = 0L
-    while (true) {
-      val n = input.read(chunk)
-      if (n < 0) break
-      buf.write(chunk, 0, n)
-      if (buf.size() > MAX_BYTES) break
-      val now = System.currentTimeMillis()
-      if (progressId != null && now - lastProgress >= 100) {
-        lastProgress = now
-        sendEvent("onProgress", mapOf("id" to progressId, "bytes" to buf.size().toDouble()))
+    try {
+      while (true) {
+        val n = input.read(chunk)
+        if (n < 0) break
+        buf.write(chunk, 0, n)
+        if (buf.size() > MAX_BYTES) break
+        val now = System.currentTimeMillis()
+        if (progressId != null && now - lastProgress >= 100) {
+          lastProgress = now
+          sendEvent("onProgress", mapOf("id" to progressId, "bytes" to buf.size().toDouble()))
+        }
       }
+    } catch (e: SocketTimeoutException) {
+      if (!allowPromote) throw e
+      val bytes = buf.toByteArray()
+      val crlf = (0 until bytes.size - 1).firstOrNull { bytes[it] == '\r'.code.toByte() && bytes[it + 1] == '\n'.code.toByte() }
+        ?: throw e
+      val header = String(bytes, 0, crlf, Charsets.UTF_8)
+      val meta = header.drop(3).trim()
+      val isText = header.startsWith("2") && (meta.isEmpty() || meta.startsWith("text/", ignoreCase = true))
+      if (!isText) throw e
+      val start = crlf + 2
+      val bodyLen = bytes.size - start
+      val decoder = charsetOf(meta).newDecoder()
+        .onMalformedInput(CodingErrorAction.REPLACE)
+        .onUnmappableCharacter(CodingErrorAction.REPLACE)
+      val bodyBuf = ByteBuffer.allocate(maxOf(bodyLen, 16 * 1024))
+      bodyBuf.put(bytes, start, bodyLen)
+      bodyBuf.flip()
+      val chars = CharBuffer.allocate(maxOf(bodyLen, 16 * 1024))
+      val initialText = StringBuilder()
+      while (true) {
+        val result = decoder.decode(bodyBuf, chars, false)
+        chars.flip()
+        if (chars.hasRemaining()) initialText.append(chars)
+        chars.clear()
+        if (result.isUnderflow) break
+      }
+      val leftover = ByteBuffer.allocate(bodyBuf.remaining() + 16 * 1024)
+      leftover.put(bodyBuf)
+      val streamId = "p${promotedSeq.incrementAndGet()}"
+      pendingPromoted[streamId] = PromotedStream(s, decoder, leftover)
+      cleanup.schedule({
+        pendingPromoted.remove(streamId)?.socket?.let { orphan ->
+          try { orphan.close() } catch (_: Exception) {}
+        }
+      }, 15, TimeUnit.SECONDS)
+      return mapOf(
+        "header" to header,
+        "body" to initialText.toString(),
+        "bodyBase64" to null,
+        "streamId" to streamId,
+      ) + certInfo
     }
     val bytes = buf.toByteArray()
     val crlf = (0 until bytes.size - 1).firstOrNull { bytes[it] == '\r'.code.toByte() && bytes[it + 1] == '\n'.code.toByte() }
@@ -301,16 +398,35 @@ class GeminiSocketModule : Module() {
     // onProgress: download progress for a request that passed a progressId, { id, bytes }
     // at most every 100 ms. Gemini has no Content-Length, so bytes received, not a percentage.
     // onStream: a stream's header, then its text as it arrives (see "stream").
-    Events("onProgress", "onStream")
+    // onSharedText: text shared to Joon from another app (ACTION_SEND) while running.
+    Events("onProgress", "onStream", "onSharedText")
+
+    OnNewIntent { intent ->
+      val text = sharedTextOf(intent) ?: return@OnNewIntent
+      intent.removeExtra(Intent.EXTRA_TEXT)
+      if (!initialSharedChecked) {
+        pendingSharedText = text
+      } else {
+        sendEvent("onSharedText", mapOf("text" to text))
+      }
+    }
 
     // Sends `<url>\r\n` to host:port over TLS and returns the response header and body.
     // When certPem/keyPem are given, they're presented as the client certificate.
     AsyncFunction("request") { host: String, port: Int, url: String, timeoutMs: Int, certPem: String?, keyPem: String?, progressId: String?, promise: Promise ->
       background(promise, "ERR_GEMINI_NETWORK") {
-        connect(contextFor(certPem, keyPem), host, port, timeoutMs).use { s ->
+        val s = connect(contextFor(certPem, keyPem), host, port, timeoutMs)
+        var promoted = false
+        try {
           val certInfo = certInfo(s)
           s.outputStream.apply { write("$url\r\n".toByteArray(Charsets.UTF_8)); flush() }
-          readGeminiResponse(s, certInfo, progressId)
+          val reply = readGeminiResponse(s, certInfo, progressId, allowPromote = true)
+          promoted = reply["streamId"] != null
+          reply
+        } finally {
+          if (!promoted) {
+            try { s.close() } catch (_: Exception) {}
+          }
         }
       }
     }
@@ -365,19 +481,26 @@ class GeminiSocketModule : Module() {
             val decoder = charsetOf(header.drop(3).trim()).newDecoder()
               .onMalformedInput(CodingErrorAction.REPLACE)
               .onUnmappableCharacter(CodingErrorAction.REPLACE)
-            val bytes = ByteBuffer.allocate(16 * 1024)
-            val chars = CharBuffer.allocate(16 * 1024)
-            while (true) {
-              val n = input.read(bytes.array(), bytes.position(), bytes.remaining())
-              if (n < 0) break
-              bytes.position(bytes.position() + n)
-              bytes.flip()
-              decoder.decode(bytes, chars, false) // a split multi-byte character waits for its rest
-              bytes.compact()
-              chars.flip()
-              if (chars.hasRemaining()) sendEvent("onStream", mapOf("id" to id, "text" to chars.toString()))
-              chars.clear()
-            }
+            pumpStream(s, decoder, ByteBuffer.allocate(16 * 1024), id)
+          }
+        } catch (e: Exception) {
+          if (streams.containsKey(id)) throw e // closed by cancelStream: not an error
+        } finally {
+          streams.remove(id)
+        }
+        null
+      }
+    }
+
+    // Continue reading a live socket promoted from request() after idle timeout.
+    AsyncFunction("resumeStream") { id: String, promise: Promise ->
+      background(promise, "ERR_GEMINI_NETWORK") {
+        val promoted = pendingPromoted.remove(id) ?: return@background null
+        streams[id] = promoted.socket
+        try {
+          promoted.socket.use { s ->
+            s.soTimeout = 0
+            pumpStream(s, promoted.decoder, promoted.leftover, id)
           }
         } catch (e: Exception) {
           if (streams.containsKey(id)) throw e // closed by cancelStream: not an error
@@ -389,7 +512,7 @@ class GeminiSocketModule : Module() {
     }
 
     Function("cancelStream") { id: String ->
-      val socket = streams.remove(id)
+      val socket = streams.remove(id) ?: pendingPromoted.remove(id)?.socket
       try {
         socket?.close()
       } catch (e: Exception) {
@@ -454,6 +577,18 @@ class GeminiSocketModule : Module() {
         startSelectionActionMode(view, start, end, attempt = 0)
       }
       Unit
+    }
+
+    // Read and consume text from a cold-start ACTION_SEND intent.
+    Function("getInitialSharedText") {
+      initialSharedChecked = true
+      val queued = pendingSharedText
+      pendingSharedText = null
+      if (queued != null) return@Function queued
+      val intent = appContext.currentActivity?.intent
+      val text = sharedTextOf(intent) ?: return@Function null
+      intent?.removeExtra(Intent.EXTRA_TEXT)
+      text
     }
 
     // RSA-2048 key pair as a PKCS#8 PEM. The certificate around it is built in JS.
