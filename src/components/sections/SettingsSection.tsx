@@ -118,6 +118,14 @@ export function SettingsSection({ t, maxHeight }: { t: Theme; maxHeight: number 
           onChange={(newTabHome) => update({ newTabHome })}
         />
 
+        <SwitchRow
+          t={t}
+          label="Swipe page to switch tabs"
+          detail="Swipe the navigator to switch tabs anytime"
+          value={settings.pageSwipes}
+          onChange={(pageSwipes) => update({ pageSwipes })}
+        />
+
         <Group t={t} label="Downloads">
           <DownloadFolder t={t} />
         </Group>

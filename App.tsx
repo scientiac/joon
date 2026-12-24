@@ -329,6 +329,7 @@ function Browser({ home }: { home: string }) {
   const [viewer, setViewer] = useState<string | null>(null); // full-screen image
   const [open, setOpen] = useState(false);
   const [section, setSection] = useState<Section>('none');
+  const navigatorTapBlockedUntil = useRef(0);
   const [toast, setToast] = useState<(Toast & { url: string }) | null>(null);
   const [certWarning, setCertWarning] = useState<CertWarning | null>(null);
   const [menu, setMenu] = useState<LinkTarget | null>(null);
@@ -670,13 +671,13 @@ function Browser({ home }: { home: string }) {
   }, [load]);
   silentReloadRef.current = silentReload;
 
-  const close = useCallback((flush: boolean = true) => {
+  const close = useCallback((flush: boolean = true, keepOpen = false) => {
     Keyboard.dismiss();
     if (inputRef.current?.status === 11) {
       draftsRef.current.delete(inputRef.current.url); // never keep sensitive input after closing
     }
     inputFocusedRef.current = false;
-    setOpen(false);
+    if (!keepOpen) setOpen(false);
     setSection('none');
     const pageSite = pageRef.current && !isInternal(pageRef.current.url) ? siteRoot(pageRef.current.url) : null;
     if (!pageSite || !pinnedInputsRef.current[pageSite]) setInput(null);
@@ -1293,7 +1294,7 @@ function Browser({ home }: { home: string }) {
 
   /** Make `target` the visible tab, from a list that no longer needs the old live state. */
   const activate = useCallback(
-    (target: TabState, list_: TabState[]) => {
+    (target: TabState, list_: TabState[], keepNavigatorOpen = false) => {
       const targetPinned = !isInternal(target.url) ? pinnedInputsRef.current[siteRoot(target.url)] : undefined;
       if (targetPinned) {
         setInput(targetPinned);
@@ -1301,6 +1302,9 @@ function Browser({ home }: { home: string }) {
         setSection('input');
         setCertRequest(null);
         setCertWarning(null);
+      } else if (keepNavigatorOpen) {
+        close(false, true);
+        setOpen(true);
       } else {
         close(false);
       }
@@ -1329,7 +1333,7 @@ function Browser({ home }: { home: string }) {
   );
 
   const commitSelect = useCallback(
-    (id: number) => {
+    (id: number, keepNavigatorOpen = false) => {
       if (id === activeTab) return close();
       const snap = snapshotTabs();
       const target = snap.find((tab) => tab.id === id);
@@ -1337,13 +1341,13 @@ function Browser({ home }: { home: string }) {
       // An unused empty tab disappears once you switch from it to a page with content.
       const old = snap.find((tab) => tab.id === activeTab);
       const unused = old && isInternal(old.url) && !old.back.length && !old.forward.length && !isInternal(target.url);
-      activate(target, unused ? snap.filter((tab) => tab.id !== activeTab) : snap);
+      activate(target, unused ? snap.filter((tab) => tab.id !== activeTab) : snap, keepNavigatorOpen);
     },
     [activeTab, snapshotTabs, activate, close],
   );
 
   const commitNew = useCallback(
-    (url?: string, preloaded?: Page, parentId?: number) => {
+    (url?: string, preloaded?: Page, parentId?: number, keepNavigatorOpen = false) => {
       const fresh: TabState = {
         id: nextTabId.current++,
         url: url ?? home,
@@ -1354,7 +1358,7 @@ function Browser({ home }: { home: string }) {
         scrollY: 0,
         ...(parentId !== undefined ? { parentId } : {}),
       };
-      activate(fresh, [...snapshotTabs(), fresh]);
+      activate(fresh, [...snapshotTabs(), fresh], keepNavigatorOpen);
     },
     [snapshotTabs, activate, home],
   );
@@ -1838,8 +1842,8 @@ function Browser({ home }: { home: string }) {
   );
 
   // Swipe between tabs. Follows the finger; a short or slow drag springs back.
-  const switchByRef = useRef<(dir: 1 | -1) => void>(() => {});
-  switchByRef.current = (dir) => {
+  const switchByRef = useRef<(dir: 1 | -1, fromNavigator?: boolean) => void>(() => {});
+  switchByRef.current = (dir, fromNavigator = false) => {
     const target = tabs[tabIndex + dir];
     // Pin the panel that's on screen to the tab it shows. Once the switch commits, that
     // side's "next tab" changes, and without the pin the visible panel would re-render as
@@ -1851,12 +1855,19 @@ function Browser({ home }: { home: string }) {
     } else if (dir === 1 && canCreate) {
       setJump({ info: newTabInfo, side: 1 });
       startSettling();
-      commitNew(newTabUrl, isInternal(newTabUrl) ? neighbourPage(newTabInfo) : undefined); // empty page is ready; real URLs load fresh
+      // A navigator swipe that creates the default empty page leaves its URL row
+      // open. Existing tabs and home-in-new-tabs targets keep the normal closed state.
+      commitNew(
+        newTabUrl,
+        isInternal(newTabUrl) ? neighbourPage(newTabInfo) : undefined,
+        undefined,
+        fromNavigator && isInternal(newTabUrl),
+      ); // empty page is ready; real URLs load fresh
     } else {
       pageX.set(0);
     }
   };
-  const switchBy = useCallback((dir: 1 | -1) => switchByRef.current(dir), []);
+  const switchBy = useCallback((dir: 1 | -1, fromNavigator = false) => switchByRef.current(dir, fromNavigator), []);
   // Android's back gesture is a horizontal drag from either screen edge. Drags that
   // start in those edge zones belong to the system, never to tab switching.
   const fromEdge = useSharedValue(0);
@@ -1864,47 +1875,54 @@ function Browser({ home }: { home: string }) {
   // after the finger held still is left alone.
   const touchedAt = useSharedValue(0);
   const heldFirst = useSharedValue(0);
-  const pan = usePanGesture({
-    // Selection drags aren't tab swipes; in split view the divider owns sideways drags.
-    enabled: !open && !viewer && !menu && selectAt === null && !splitOn && !tabHandoff,
-    activeOffsetX: [-30, 30], // clearly horizontal intent…
-    failOffsetY: [-10, 10], // …diagonal page drags stay with the page
-    onBegin: (e) => {
+  const blockNavigatorTap = useCallback(() => {
+    navigatorTapBlockedUntil.current = Date.now() + 320;
+  }, []);
+  const makeTabPanConfig = (enabled: boolean, fromNavigator: boolean) => ({
+    enabled,
+    activeOffsetX: [-30, 30] as [number, number],
+    failOffsetY: [-10, 10] as [number, number],
+    onBegin: (e: { absoluteX: number }) => {
       'worklet';
-      fromEdge.set(e.absoluteX < BACK_EDGE || e.absoluteX > screenW - BACK_EDGE ? 1 : 0);
+      fromEdge.set(fromNavigator ? 0 : e.absoluteX < BACK_EDGE || e.absoluteX > screenW - BACK_EDGE ? 1 : 0);
       touchedAt.set(Date.now());
     },
     onActivate: () => {
       'worklet';
-      heldFirst.set(Date.now() - touchedAt.get() > HOLD_MS ? 1 : 0);
+      heldFirst.set(fromNavigator ? 0 : Date.now() - touchedAt.get() > HOLD_MS ? 1 : 0);
+      if (fromNavigator && !fromEdge.get() && !heldFirst.get()) scheduleOnRN(blockNavigatorTap);
     },
-    onUpdate: (e) => {
+    onUpdate: (e: { translationX: number }) => {
       'worklet';
       if (fromEdge.get() || heldFirst.get()) return;
       let x = e.translationX;
-      if ((x > 0 && !hasPrev.get()) || (x < 0 && !hasNext.get())) x = rubberband(x, screenW) * 0.5; // nothing there
+      if ((x > 0 && !hasPrev.get()) || (x < 0 && !hasNext.get())) x = rubberband(x, screenW) * 0.5;
       pageX.set(x);
     },
-    onDeactivate: (e) => {
+    onDeactivate: (e: { canceled: boolean; velocityX: number }) => {
       'worklet';
+      if (fromNavigator && !fromEdge.get() && !heldFirst.get()) scheduleOnRN(blockNavigatorTap);
       if (e.canceled) {
         pageX.set(withSpring(0, { duration: 220, dampingRatio: 1, overshootClamping: true }));
         return;
       }
-      if (fromEdge.get() || heldFirst.get()) return; // the system back gesture, or text selection
+      if (fromEdge.get() || heldFirst.get()) return;
       const landing = pageX.get() + project(e.velocityX);
       const spring = { duration: 320, dampingRatio: 1, velocity: e.velocityX, overshootClamping: true };
       if (landing < -screenW * 0.35 && hasNext.get()) {
         scheduleOnRN(setTabHandoff, true);
-        pageX.set(withSpring(-screenW, spring, (done) => done && scheduleOnRN(switchBy, 1)));
+        pageX.set(withSpring(-screenW, spring, (done) => done && scheduleOnRN(switchBy, 1, fromNavigator)));
       } else if (landing > screenW * 0.35 && hasPrev.get()) {
         scheduleOnRN(setTabHandoff, true);
-        pageX.set(withSpring(screenW, spring, (done) => done && scheduleOnRN(switchBy, -1)));
+        pageX.set(withSpring(screenW, spring, (done) => done && scheduleOnRN(switchBy, -1, fromNavigator)));
       } else {
         pageX.set(withSpring(0, { duration: 320, dampingRatio: 0.8, velocity: e.velocityX }));
       }
     },
   });
+  const gestureAvailable = !viewer && !menu && selectAt === null && !splitOn && !tabHandoff;
+  const pan = usePanGesture(makeTabPanConfig(settings.pageSwipes && gestureAvailable, false));
+  const navigatorPan = usePanGesture(makeTabPanConfig(gestureAvailable && section === 'none', true));
   const stripStyle = useAnimatedStyle(() => ({ transform: [{ translateX: pageX.get() }] }));
 
   // Stable props for the (memoized) navigator: no re-render unless something it shows changed.
@@ -2360,6 +2378,9 @@ function Browser({ home }: { home: string }) {
     [collapseThen, load, openTitan, settings.searchEngine],
   );
   const openNav = useCallback(() => {
+    // A React Native Pressable may release after the ancestor pan has already
+    // completed. Ignore that trailing tap so one touch cannot open after switching.
+    if (Date.now() < navigatorTapBlockedUntil.current) return;
     showNav();
     setToast(null);
     const pageSite = pageRef.current && !isInternal(pageRef.current.url) ? siteRoot(pageRef.current.url) : null;
@@ -2583,8 +2604,6 @@ function Browser({ home }: { home: string }) {
 
   return (
     <View style={[styles.root, { backgroundColor: t.bg }]}>
-      {/* The panes, keyed by tab: one, or two with the divider between (split view). The
-          tab-swipe gesture wraps them all (it's off in split), so no pane ever swaps gestures. */}
       <GestureDetector gesture={pan}>
         <View style={[styles.root, styles.row]}>
           {/* Keyed arrays in both cases (never a fragment vs. a single child), so the pane
@@ -2609,6 +2628,7 @@ function Browser({ home }: { home: string }) {
       </GestureDetector>
 
       <Navigator
+        tabSwipeGesture={navigatorPan}
         t={t}
         open={open}
         section={section}
@@ -2768,6 +2788,7 @@ const Neighbour = memo(function Neighbour({
   return (
     <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, { backgroundColor: transitionBg }, style]}>
       <GemView
+        key={page.id}
         lines={lines}
         t={nt}
         pageHost={displayUrl(info.url).host}
@@ -2783,6 +2804,7 @@ const Neighbour = memo(function Neighbour({
         onRefresh={noop}
         canRefresh={false}
         restoreY={scrollY || undefined}
+        showWhileRestoring
         contentStyle={contentStyle}
       />
     </Animated.View>

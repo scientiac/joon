@@ -59,6 +59,7 @@ type Props = {
   refreshing: boolean;
   onRefresh: () => void;
   restoreY?: number; // scroll offset to return to (going back)
+  showWhileRestoring?: boolean; // offscreen tab previews already start at their saved offset
   canRefresh: boolean; // built-in pages have nothing to refresh
   onReady?: () => void; // the page is on screen at its final scroll position
   onFits?: (fits: boolean) => void; // content fits on screen without scrolling (updated on layout/size)
@@ -114,6 +115,7 @@ export const GemView = memo(
       refreshing,
       onRefresh,
       restoreY,
+      showWhileRestoring,
       find,
       canRefresh,
       onReady,
@@ -252,7 +254,7 @@ export const GemView = memo(
     }
 
     return (
-      <Animated.View style={[styles.fill, { opacity: ready ? 1 : 0 }, viewportOcclusionStyle]}>
+      <Animated.View style={[styles.fill, { opacity: ready || showWhileRestoring ? 1 : 0 }, viewportOcclusionStyle]}>
         <Animated.FlatList
           ref={list as any}
           data={lines}
@@ -261,6 +263,7 @@ export const GemView = memo(
           onScroll={onScroll}
           scrollEventThrottle={16}
           contentContainerStyle={[styles.content, contentStyle]}
+          contentOffset={restoreY ? { x: 0, y: restoreY } : undefined}
           renderItem={renderItem}
           initialNumToRender={restoreY ? 200 : 24}
           maxToRenderPerBatch={16}
@@ -350,7 +353,9 @@ function PreScroll({
     // A wide block owns horizontal drags. The page-level tab swipe waits to see
     // whether this pan fails (for example, because the user is scrolling vertically).
     block: tabSwipeGesture,
-    activeOffsetX: [-12, 12],
+    // A slightly wider dead zone keeps small reading gestures from nudging ASCII
+    // art and Gopher/Nex menus sideways. Clear horizontal pans still move freely.
+    activeOffsetX: [-16, 16],
     onBegin: () => {
       'worklet';
       cancelAnimation(x); // a touch stops a glide, as native scrolling does
@@ -358,7 +363,7 @@ function PreScroll({
     },
     onUpdate: (e) => {
       'worklet';
-      x.set(Math.min(max.get(), Math.max(0, start.get() - e.translationX)));
+      x.set(Math.min(max.get(), Math.max(0, start.get() - e.translationX * 0.9)));
     },
     onDeactivate: (e) => {
       'worklet';
