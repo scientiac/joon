@@ -327,6 +327,7 @@ export const Navigator = memo(function Navigator(p: Props) {
   };
   const commitClose = () => {
     committed.current = true;
+    previewClose();
     p.onTouchClose();
   };
   // onPress (if any) runs right after onPressOut; give it a moment, then undo the
@@ -404,14 +405,13 @@ export const Navigator = memo(function Navigator(p: Props) {
   return (
     <>
       {/* Invisible tap-catcher: tapping the page closes the navigator. No dimming — the
-          peel's shadow separates it from the page. */}
+          peel's shadow separates it from the page. Commit only on a completed tap so an
+          edge-swipe back gesture that's cancelled mid-way never contracts it. */}
       <Animated.View pointerEvents={open ? 'auto' : 'none'} style={StyleSheet.absoluteFill}>
         <Pressable
           pressRetentionOffset={RETAIN}
           style={StyleSheet.absoluteFill}
-          onPressIn={previewClose}
           onPress={commitClose}
-          onPressOut={settleIfCancelled}
           accessibilityLabel="Close navigator"
         />
       </Animated.View>

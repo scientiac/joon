@@ -139,12 +139,21 @@ type TabState = {
   back: Entry[];
   forward: Entry[];
   scrollY: number;
+  parentId?: number; // opened from this tab (link menu / stream offer); back returns to it
 };
 type PinnedInputs = Record<string, InputRequest>;
 const AUTO_RELOAD_KEY = 'joon.auto-reload.v1';
 const SESSION_KEY = 'joon.session.v2';
 type SavedEntry = { url: string; scrollY: number };
-type SavedTab = { id: number; url: string; title: string; scrollY: number; back: SavedEntry[]; forward: SavedEntry[] };
+type SavedTab = {
+  id: number;
+  url: string;
+  title: string;
+  scrollY: number;
+  back: SavedEntry[];
+  forward: SavedEntry[];
+  parentId?: number;
+};
 const saveEntries = (entries: Entry[]): SavedEntry[] =>
   entries.slice(-30).map(({ url, scrollY }) => ({ url, scrollY }));
 
@@ -1017,7 +1026,32 @@ function Browser({ home }: { home: string }) {
     if (viewer) return (setViewer(null), true);
     if (openRef.current || section !== 'none') return (close(), true);
     if (loadingUrlRef.current) return (stopLoading(), true);
-    return goBack();
+    if (goBack()) return true;
+    // Empty back stack: like Firefox Mobile, close a child tab back into its parent tab.
+    const currentTab = tabs.find((tab) => tab.id === activeTab);
+    const parentTab =
+      currentTab?.parentId !== undefined ? tabs.find((tab) => tab.id === currentTab.parentId) : undefined;
+    if (parentTab) {
+      const parentIndex = tabs.findIndex((tab) => tab.id === parentTab.id);
+      const info = tabInfos[parentIndex];
+      const closeToParent = () => {
+        const rest = tabs.filter((tab) => tab.id !== activeTab);
+        activate(parentTab, rest);
+      };
+      slide(parentIndex > tabIndex ? 1 : -1, info, closeToParent);
+      return true;
+    }
+    // Otherwise land on the homepage before allowing Android back to close the app.
+    const curUrl = pageRef.current?.url ?? loadingUrlRef.current ?? '';
+    const atHome = !curUrl || visitKey(curUrl) === visitKey(home) || (isInternal(home) && isInternal(curUrl));
+    if (!atHome) {
+      const current = pageRef.current;
+      const scrollY = lastY.get();
+      if (current) setForward((f) => [...f, { url: current.url, page: current, scrollY }]);
+      load(home, 'back');
+      return true;
+    }
+    return false;
   };
   useEffect(() => {
     const sub = BackHandler.addEventListener('hardwareBackPress', () => backRef.current());
@@ -1124,6 +1158,7 @@ function Browser({ home }: { home: string }) {
             scrollY,
             back: saveEntries(back),
             forward: saveEntries(forward),
+            ...(tab.parentId !== undefined ? { parentId: tab.parentId } : {}),
           }
         : {
             id: tab.id,
@@ -1132,6 +1167,7 @@ function Browser({ home }: { home: string }) {
             scrollY: tab.scrollY,
             back: saveEntries(tab.back),
             forward: saveEntries(tab.forward),
+            ...(tab.parentId !== undefined ? { parentId: tab.parentId } : {}),
           },
     );
     AsyncStorage.setItem(SESSION_KEY, JSON.stringify({ tabs: saved, active: activeTab })).catch(() => {});
@@ -1231,7 +1267,7 @@ function Browser({ home }: { home: string }) {
   );
 
   const commitNew = useCallback(
-    (url?: string, preloaded?: Page) => {
+    (url?: string, preloaded?: Page, parentId?: number) => {
       const fresh: TabState = {
         id: nextTabId.current++,
         url: url ?? home,
@@ -1240,6 +1276,7 @@ function Browser({ home }: { home: string }) {
         back: [],
         forward: [],
         scrollY: 0,
+        ...(parentId !== undefined ? { parentId } : {}),
       };
       activate(fresh, [...snapshotTabs(), fresh]);
     },
@@ -1597,11 +1634,13 @@ function Browser({ home }: { home: string }) {
     [tabs, activeTab, tabIndex, tabInfos, slide, commitSelect, close, preload],
   );
   const newTab = useCallback(
-    async (url?: string) => {
+    async (url?: string, parentId?: number) => {
       const target = url ?? newTabUrl;
       const ready = await preload(target);
       const known = visits.find((v) => v.url === target)?.title ?? ''; // its title from history
-      slide(1, { id: -1, url: target, title: isInternal(target) ? 'New tab' : known }, () => commitNew(target, ready));
+      slide(1, { id: -1, url: target, title: isInternal(target) ? 'New tab' : known }, () =>
+        commitNew(target, ready, parentId),
+      );
     },
     [slide, commitNew, newTabUrl, preload, visits],
   );
@@ -1657,6 +1696,7 @@ function Browser({ home }: { home: string }) {
           back: [],
           forward: [],
           scrollY: 0,
+          parentId: activeTab,
         };
         setTabs((list_) => [...list_, fresh]);
         openSplit(fresh.id);
@@ -1666,10 +1706,10 @@ function Browser({ home }: { home: string }) {
       incomingStream.current = stream; // not in any tab until the slide lands: keep it connected
       slide(1, { id: -1, url, title: displayUrl(url).host }, () => {
         incomingStream.current = null;
-        commitNew(url, live);
+        commitNew(url, live, activeTab);
       });
     },
-    [stopLoading, clientCertFor, show, slide, commitNew, canSplit, openSplit],
+    [stopLoading, clientCertFor, show, slide, commitNew, canSplit, openSplit, activeTab],
   );
   openLiveRef.current = openLive;
 
@@ -2537,7 +2577,7 @@ function Browser({ home }: { home: string }) {
           t={t}
           target={menu}
           bookmarked={bookmarks.urls.has(menu.href)}
-          onNewTab={isBrowsable(menu.href) ? () => newTab(menu.href) : undefined}
+          onNewTab={isBrowsable(menu.href) ? () => newTab(menu.href, activeTab) : undefined}
           onBookmark={
             isBrowsable(menu.href) || isTitanUrl(menu.href) ? () => bookmarks.toggle(menu.href, menu.label) : undefined
           }
