@@ -1,10 +1,13 @@
 import { NativeModule, requireOptionalNativeModule } from 'expo';
 
-/** Text bodies arrive decoded in `body`; anything else as base64 in `bodyBase64`. */
+/** Text bodies arrive decoded in `body`; anything else as base64 in `bodyBase64`.
+ *  If a text response stayed open until the idle timeout (e.g. a chat stream),
+ *  `streamId` is set so JS can adopt the live socket via `resumeStream(streamId)`. */
 export type RawResponse = {
   header: string;
   body: string;
   bodyBase64?: string | null;
+  streamId?: string | null;
   certFingerprint?: string | null; // server certificate SHA-256, colon hex (uppercase)
   certExpires?: number | null; // ms since epoch
 };
@@ -20,6 +23,8 @@ type Events = {
     certFingerprint?: string | null;
     certExpires?: number | null;
   }) => void;
+  /** Text shared to Joon from another app via Android's share sheet (ACTION_SEND). */
+  onSharedText: (event: { text: string }) => void;
 };
 
 declare class GeminiSocketModule extends NativeModule<Events> {
@@ -54,6 +59,8 @@ declare class GeminiSocketModule extends NativeModule<Events> {
     keyPem: string | null,
     id: string,
   ): Promise<null>;
+  /** Continue reading a live socket promoted from `request()` after idle timeout. */
+  resumeStream(id: string): Promise<null>;
   cancelStream(id: string): void;
   /** Plain TCP (Gopher, Finger): send `payload`, read to EOF. */
   tcp(host: string, port: number, payload: string, timeoutMs: number): Promise<{ text: string; base64: string }>;
@@ -66,6 +73,8 @@ declare class GeminiSocketModule extends NativeModule<Events> {
   ): Promise<{ text: string; base64: string; certFingerprint?: string | null; certExpires?: number | null }>;
   /** Activate Android's selection ActionMode + handles on a pre-selected range. */
   showSelectionHandles(viewTag: number, start: number, end: number): void;
+  /** Text from a cold-start ACTION_SEND intent, consumed once so it won't reopen. */
+  getInitialSharedText(): string | null;
   /** RSA-2048 private key, PKCS#8 PEM. */
   generateKey(): Promise<string>;
 }

@@ -32,6 +32,7 @@ import Animated, {
   type SharedValue,
 } from 'react-native-reanimated';
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
+import GeminiSocket from './modules/gemini-socket';
 import { GemView, type FileLine, type Find } from './src/components/GemView';
 import { LinkMenu, type LinkTarget } from './src/components/LinkMenu';
 import { SelectView } from './src/components/SelectView';
@@ -49,7 +50,16 @@ import { fetchAny, fetchMedia, GOPHER_MENU, isBrowsable, parseGopherMenu } from 
 import { CertChanged, trustCert } from './src/tofu';
 import { fontAssets } from './src/fonts';
 import { addressTarget, fetchGemini, resolveUrl, transport, type GeminiResponse } from './src/gemini';
-import { closeStream, dropStream, openStream, streamIds, streamOf, useStreamVersion } from './src/streams';
+import {
+  adoptStream,
+  cancelPromotedStream,
+  closeStream,
+  dropStream,
+  openStream,
+  streamIds,
+  streamOf,
+  useStreamVersion,
+} from './src/streams';
 import { parseGemtext, type Line } from './src/gemtext';
 import { useHistory } from './src/history';
 import { IdentitiesProvider, useIdentities } from './src/identities';
@@ -64,7 +74,7 @@ import {
   useThemeFor,
   type Theme,
 } from './src/theme';
-import { dataUri, isDownloadable, mediaKindOf } from './src/media';
+import { dataUri, isDownloadable } from './src/media';
 import { ago, getCached, pinCached, putCached } from './src/pageCache';
 import { saveDownload } from './src/downloads';
 import { siteRoot } from './src/siteColors';
@@ -493,8 +503,10 @@ function Browser({ home }: { home: string }) {
       };
       try {
         const res = await fetchAny(url, clientCertFor, (bytes) => (received = bytes));
-        if (id !== reqId.current) return;
-        const wasOffered = offeredFor.current === id;
+        if (id !== reqId.current) {
+          if (res.streamId) cancelPromotedStream(res.streamId);
+          return;
+        }
         settled();
         // Requests keep the current page on screen and ask inside the navigator.
         if (res.status >= 30 && res.status < 40 && isTitanUrl(res.url)) {
@@ -524,15 +536,22 @@ function Browser({ home }: { home: string }) {
         } else if (res.status >= 40 && pageRef.current) {
           // A failure on top of a page: say so in a toast and keep the page.
           setToast({ id, url, ...describeStatus(res.status, res.meta), full: `${res.status} ${res.meta}`.trim() });
-        } else {
-          if (wasOffered) {
-            // A long Gemini response was offered as a live stream. If it finishes on its
-            // own, don't replace the page with a possibly incomplete snapshot.
-            loadingUrlRef.current = null;
-            setLoadingUrl(null);
-            setRefreshing(false);
-            return;
+        } else if (res.streamId) {
+          // Still open at idle timeout after sending a 2x text/* header (e.g. chat.mozz.us/stream):
+          // adopt the exact same live connection as a stream in this tab (no reconnect, no lost bytes).
+          const stream = adoptStream(res.streamId, res.url, `${res.status} ${res.meta}`, res.body);
+          show({ id, url: res.url, stream, state: 'done', res }, mode, instant);
+          if (closeOnSuccess.current) {
+            closeOnSuccess.current = false;
+            Keyboard.dismiss();
+            setOpen(false);
+            setSection('none');
           }
+          const aliases = [...(from ?? []), url, ...(res.redirects ?? [])];
+          addVisit(res.url, displayUrl(res.url).host, aliases);
+        } else {
+          // Even if the stream offer appeared while this was slow to finish, it did
+          // finish: settled() above already contracted the offer pill, so show the page.
           const cur = pageRef.current;
           const same =
             mode === 'reload' &&
@@ -735,13 +754,12 @@ function Browser({ home }: { home: string }) {
         openTitanRef.current(target);
         return;
       }
-      // Read `open` from a ref: depending on it would re-render the whole page
-      // every time the navigator opens, delaying the animation.
-      if (mediaKindOf(target) && !openRef.current) return void toggleMedia(target);
+      // Gemini media links render inline via MediaCard -> toggleMedia directly. Links
+      // reaching navigate (e.g. Gopher menus, history, bookmarks) open as their own page.
       if (!isBrowsable(target)) return openExternal(target);
       collapseThen(() => load(target));
     },
-    [pageUrl, load, collapseThen, toggleMedia, openExternal],
+    [pageUrl, load, collapseThen, openExternal],
   );
 
   const linkMenu = useCallback(
@@ -922,10 +940,15 @@ function Browser({ home }: { home: string }) {
   // back/forward history and scroll position, the visible page straight from the
   // page cache (no network wait). First launch loads home.
   useEffect(() => {
-    // Opened from a gemini://, titan://, gopher://, gophers:// or finger:// link in another app.
+    // Opened from a gemini://, titan://, gopher://, gophers:// or finger:// link in another app,
+    // or from text shared via Android's share sheet (ACTION_SEND).
+    const shared = GeminiSocket?.getInitialSharedText?.() ?? null;
+    const sharedTarget = shared ? addressTarget(shared, settings.searchEngine).url : null;
+    const validShared = sharedTarget && (isBrowsable(sharedTarget) || isTitanUrl(sharedTarget)) ? sharedTarget : null;
+    const unsupportedShared = sharedTarget && !validShared ? sharedTarget : null;
     const opened = Linking.getInitialURL()
-      .then((u) => (u && (isBrowsable(u) || isTitanUrl(u)) ? u : null))
-      .catch(() => null);
+      .then((u) => (u && (isBrowsable(u) || isTitanUrl(u)) ? u : validShared))
+      .catch(() => validShared);
     Promise.all([AsyncStorage.getItem(SESSION_KEY), opened])
       .then(([raw, link]) => {
         const titanLink = link && isTitanUrl(link) ? link : null;
@@ -934,6 +957,15 @@ function Browser({ home }: { home: string }) {
         if (!saved?.tabs?.length) {
           load(pageLink ?? home);
           if (titanLink) openTitanRef.current(titanLink);
+          else if (!pageLink && unsupportedShared) {
+            setToast({
+              id: Date.now(),
+              url: unsupportedShared,
+              icon: 'alert-circle-outline',
+              ...unsupportedProtocol(unsupportedShared),
+              full: unsupportedShared,
+            });
+          }
           return;
         }
         const restored: TabState[] = saved.tabs.map((tab) => ({ ...tab, page: null }));
@@ -951,6 +983,15 @@ function Browser({ home }: { home: string }) {
         setForward(active.forward);
         openEntry({ url: active.url, scrollY: active.scrollY });
         if (titanLink) openTitanRef.current(titanLink);
+        else if (!pageLink && unsupportedShared) {
+          setToast({
+            id: Date.now(),
+            url: unsupportedShared,
+            icon: 'alert-circle-outline',
+            ...unsupportedProtocol(unsupportedShared),
+            full: unsupportedShared,
+          });
+        }
       })
       .catch(() => load(home));
     // Only on first mount; changing the home setting shouldn't navigate away.
@@ -1567,10 +1608,32 @@ function Browser({ home }: { home: string }) {
   // Links from other apps (gemini://, titan://, gopher://, gophers://, finger://) while Joon is running.
   const newTabRef = useRef(newTab);
   newTabRef.current = newTab;
+  const searchEngineRef = useRef(settings.searchEngine);
+  searchEngineRef.current = settings.searchEngine;
   useEffect(() => {
     const sub = Linking.addEventListener('url', ({ url }) => {
       if (isTitanUrl(url)) openTitanRef.current(url);
       else if (isBrowsable(url)) newTabRef.current(url);
+    });
+    return () => sub.remove();
+  }, []);
+  // Text shared to Joon from Android's share sheet while running: open links, search plain text.
+  useEffect(() => {
+    if (!GeminiSocket) return;
+    const sub = GeminiSocket.addListener('onSharedText', ({ text }) => {
+      const trimmed = text?.trim();
+      if (!trimmed) return;
+      const target = addressTarget(trimmed, searchEngineRef.current).url;
+      if (isTitanUrl(target)) openTitanRef.current(target);
+      else if (isBrowsable(target)) newTabRef.current(target);
+      else
+        setToast({
+          id: Date.now(),
+          url: target,
+          icon: 'alert-circle-outline',
+          ...unsupportedProtocol(target),
+          full: target,
+        });
     });
     return () => sub.remove();
   }, []);

@@ -152,6 +152,64 @@ export function openStream(url: string, identity: ClientCert | null): string {
   return id;
 }
 
+/** Adopt a live socket promoted from a normal request on idle timeout (no reconnect, no lost bytes). */
+export function adoptStream(streamId: string, url: string, header: string, initialText: string): string {
+  const id = streamId;
+  streams.set(id, { id, url, header, text: initialText, state: 'live' });
+  changed();
+  const ended = (error?: unknown) => {
+    cancels.delete(id);
+    const s = streams.get(id);
+    if (!s || s.state === 'error') return;
+    if (error) log.info(`stream ${url} ended: ${String((error as any)?.message ?? error)}`);
+    update(id, error ? { state: 'error', error: String((error as any)?.message ?? error) } : { state: 'closed' });
+  };
+
+  if (GeminiSocket) {
+    listenNative();
+    GeminiSocket.resumeStream(id).then(() => ended(), ended);
+    cancels.set(id, () => GeminiSocket!.cancelStream(id));
+    return id;
+  }
+
+  const xhr = new XMLHttpRequest();
+  let seen = 0;
+  const feed = () => {
+    const all = xhr.responseText ?? '';
+    const chunk = all.slice(seen);
+    seen = all.length;
+    if (chunk) append(id, chunk);
+  };
+  xhr.onprogress = feed;
+  xhr.onload = () => {
+    if (xhr.status !== 200) {
+      let message = `Dev bridge error ${xhr.status}. Restart Metro so it loads the new bridge.`;
+      try {
+        message = JSON.parse(xhr.responseText).error ?? message;
+      } catch {}
+      return ended(new Error(message));
+    }
+    feed();
+    ended();
+  };
+  xhr.onerror = () => ended(new Error(`Can't reach dev bridge at ${proxyBase()}`));
+  xhr.open('POST', `${proxyBase()}/adopt`);
+  xhr.setRequestHeader('Content-Type', 'application/json');
+  xhr.send(JSON.stringify({ id: streamId }));
+  cancels.set(id, () => xhr.abort());
+  return id;
+}
+
+/** Close a promoted socket that was never adopted (e.g. user stopped or navigated away). */
+export function cancelPromotedStream(streamId: string) {
+  if (GeminiSocket) return GeminiSocket.cancelStream(streamId);
+  fetch(`${proxyBase()}/cancel`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id: streamId }),
+  }).catch(() => {});
+}
+
 /** Disconnect. The text received so far stays readable. */
 export function closeStream(id: string) {
   const cancel = cancels.get(id);

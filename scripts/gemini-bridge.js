@@ -17,25 +17,29 @@ const tls = require('node:tls');
 
 const MAX_BYTES = 32 * 1024 * 1024; // room for short videos
 
+// Live sockets promoted from /__gemini on idle timeout until JS calls /adopt.
+const pendingPromoted = new Map();
+let promotedSeq = 0;
+
 // Some capsules' TLS 1.3 is broken (they answer the handshake with alert 50,
 // "decode error") but TLS 1.2 works. Retry those once on 1.2 and remember them.
 const tls12Hosts = new Set();
 const isHandshakeAlert = (e) => /alert|handshake|wrong version|unsupported protocol/i.test(e.message);
 
-async function geminiRequest(req) {
+async function geminiRequest(req, allowPromote = false) {
   const host = new URL(req.url).hostname;
   try {
-    return await exchange(req, tls12Hosts.has(host));
+    return await exchange(req, tls12Hosts.has(host), 15000, allowPromote);
   } catch (e) {
     if (tls12Hosts.has(host) || !isHandshakeAlert(e)) throw e;
     console.log(`[gemini] ${host}: TLS 1.3 handshake failed (${e.code ?? e.message}), retrying with TLS 1.2`);
-    const out = await exchange(req, true);
+    const out = await exchange(req, true, 15000, allowPromote);
     tls12Hosts.add(host);
     return out;
   }
 }
 
-function exchange({ url, cert, key, payloadBase64 }, tls12Only, timeoutMs = 15000) {
+function exchange({ url, cert, key, payloadBase64 }, tls12Only, timeoutMs = 15000, allowPromote = false) {
   const u = new URL(url);
   const host = u.hostname;
   const port = Number(u.port || 1965);
@@ -44,6 +48,8 @@ function exchange({ url, cert, key, payloadBase64 }, tls12Only, timeoutMs = 1500
     const chunks = [];
     let size = 0;
     let settled = false;
+    let promoted = false;
+    let entry = null;
     const socket = tls.connect(
       {
         host,
@@ -74,13 +80,64 @@ function exchange({ url, cert, key, payloadBase64 }, tls12Only, timeoutMs = 1500
         }
       },
     );
-    socket.setTimeout(timeoutMs, () => socket.destroy(new Error('Timed out')));
+    socket.setTimeout(timeoutMs, () => {
+      if (allowPromote && !settled) {
+        const buf = Buffer.concat(chunks);
+        const i = buf.indexOf('\r\n');
+        if (i >= 0) {
+          const header = buf.subarray(0, i).toString('utf8');
+          const meta = header.slice(3).trim();
+          const isText = header.startsWith('2') && (meta === '' || /^text\//i.test(meta));
+          if (isText) {
+            settled = true;
+            promoted = true;
+            socket.setTimeout(0);
+            const streamId = `p${++promotedSeq}`;
+            const rest = buf.subarray(i + 2);
+            const timer = setTimeout(() => {
+              const cur = pendingPromoted.get(streamId);
+              if (cur && !cur.res) {
+                pendingPromoted.delete(streamId);
+                socket.destroy();
+              }
+            }, 15000);
+            entry = {
+              socket,
+              queued: rest.length ? [rest] : [],
+              queuedBytes: rest.length,
+              res: null,
+              closed: false,
+              timer,
+            };
+            pendingPromoted.set(streamId, entry);
+            chunks.length = 0;
+            console.log(`[stream] promoted ${url} -> ${streamId}`);
+            return resolve({ header, body: '', bodyBase64: null, streamId, ...peer });
+          }
+        }
+      }
+      socket.destroy(new Error('Timed out'));
+    });
     socket.on('data', (c) => {
+      if (promoted) {
+        if (entry.res) entry.res.write(c);
+        else if (entry.queuedBytes + c.length <= MAX_BYTES) {
+          entry.queued.push(c);
+          entry.queuedBytes += c.length;
+        }
+        return;
+      }
       chunks.push(c);
       size += c.length;
       if (size > MAX_BYTES) socket.end();
     });
     socket.on('error', (e) => {
+      if (promoted) {
+        console.log(`[stream] ERR ${e.message}`);
+        entry.closed = true;
+        if (entry.res) entry.res.end();
+        return;
+      }
       if (settled) return;
       // Servers often send a 4x/5x header and immediately reset the socket when
       // rejecting a large upload mid-stream; surface that real response instead.
@@ -89,6 +146,11 @@ function exchange({ url, cert, key, payloadBase64 }, tls12Only, timeoutMs = 1500
       reject(e);
     });
     socket.on('close', () => {
+      if (promoted) {
+        entry.closed = true;
+        if (entry.res) entry.res.end();
+        return;
+      }
       if (settled) return;
       try {
         finish();
@@ -274,6 +336,34 @@ function streamRequest(req, res, { url, cert, key }) {
 
 async function geminiBridge(req, res) {
   try {
+    if (req.url.startsWith('/__gemini/adopt')) {
+      const { id } = await readJson(req);
+      const entry = pendingPromoted.get(id);
+      if (!entry) return send(res, 404, { error: 'Stream expired' });
+      pendingPromoted.delete(id);
+      clearTimeout(entry.timer);
+      res.statusCode = 200;
+      res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache');
+      if (typeof res.flushHeaders === 'function') res.flushHeaders();
+      for (const chunk of entry.queued) res.write(chunk);
+      entry.queued = [];
+      entry.queuedBytes = 0;
+      if (entry.closed) return res.end();
+      entry.res = res;
+      res.on('close', () => entry.socket.destroy());
+      return;
+    }
+    if (req.url.startsWith('/__gemini/cancel')) {
+      const { id } = await readJson(req);
+      const entry = pendingPromoted.get(id);
+      if (entry) {
+        pendingPromoted.delete(id);
+        clearTimeout(entry.timer);
+        entry.socket.destroy();
+      }
+      return send(res, 200, { ok: true });
+    }
     if (req.url.startsWith('/__gemini/stream')) {
       const body = await readJson(req);
       return streamRequest(req, res, body);
@@ -315,7 +405,7 @@ async function geminiBridge(req, res) {
     }
     const body = await readJson(req);
     if (!body.url || !body.url.startsWith('gemini://')) return send(res, 400, { error: 'POST { url: "gemini://..." }' });
-    const out = await geminiRequest(body);
+    const out = await geminiRequest(body, true);
     console.log(`[gemini] ${out.header.slice(0, 2)} ${body.url}${body.cert ? ' (with identity)' : ''}`);
     send(res, 200, out);
   } catch (e) {

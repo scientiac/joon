@@ -10,6 +10,7 @@ export type GeminiResponse = {
   meta: string; // MIME type, prompt, redirect target, or error message
   body: string; // decoded text (text/* responses)
   bodyBase64?: string | null; // raw bytes for everything else (images, files)
+  streamId?: string | null; // promoted live socket (adopt via streams.ts)
   redirects?: string[]; // intermediate URLs followed to reach `url`
 };
 
@@ -166,7 +167,11 @@ export async function fetchGemini(
     if (!current.startsWith('gemini://')) throw new Error(`Unsupported scheme: ${current}`);
     const identity = await identityFor(current);
     log.info(`GET ${current}${identity ? ' (with identity)' : ''}`);
-    const { header, body, bodyBase64, certFingerprint, certExpires } = await rawRequest(current, identity, onProgress);
+    const { header, body, bodyBase64, streamId, certFingerprint, certExpires } = await rawRequest(
+      current,
+      identity,
+      onProgress,
+    );
     // Trust on first use: throws CertChanged if the capsule's certificate changed unexpectedly.
     if (certFingerprint) {
       const { host, port } = hostPort(current);
@@ -193,7 +198,15 @@ export async function fetchGemini(
       current = next;
       continue;
     }
-    return { url: current, status, meta, body, bodyBase64, redirects: redirects.length ? redirects : undefined };
+    return {
+      url: current,
+      status,
+      meta,
+      body,
+      bodyBase64,
+      streamId,
+      redirects: redirects.length ? redirects : undefined,
+    };
   }
   throw new Error('Too many redirects');
 }
