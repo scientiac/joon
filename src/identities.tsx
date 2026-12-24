@@ -2,7 +2,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { getRandomBytes } from 'expo-crypto';
 import * as SecureStore from 'expo-secure-store';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { buildCert, importCert, type BuiltCert } from './certs';
+import { buildCert, importCert, misfinAddressFromCert, type BuiltCert } from './certs';
 import { generateKey, type ClientCert } from './gemini';
 import { log } from './log';
 import { parse, withoutQuery } from './url';
@@ -43,6 +43,9 @@ function scopeUrl(url: string): string {
 /** Default scope when turning an identity on for a page: the capsule it lives in. */
 export function capsuleScope(url: string): string {
   const p = parse(scopeUrl(url));
+  // Misfin identities are selected for one mailbox in the composer rather than
+  // presented to a capsule, so the exact recipient address is the useful scope.
+  if (p.scheme === 'misfin') return `${p.scheme}://${p.authority ?? ''}${p.path}`;
   const tilde = /^\/~[^/]+\//.exec(p.path); // shared hosts like tilde.team/~user/
   return `${p.scheme}://${p.authority}${tilde ? tilde[0] : '/'}`;
 }
@@ -51,6 +54,14 @@ export function capsuleScope(url: string): string {
 export function pathScope(url: string): string {
   const base = withoutQuery(scopeUrl(url));
   return base.slice(0, base.lastIndexOf('/') + 1);
+}
+
+/** Match a saved prefix scope against URLs whose root may omit its final slash. */
+export function scopeCoversUrl(url: string, scope: string): boolean {
+  if (url.startsWith(scope)) return true;
+  if (!scope.endsWith('/')) return false;
+  const root = scope.slice(0, -1);
+  return url === root || url.startsWith(`${root}?`) || url.startsWith(`${root}#`);
 }
 
 type Ctx = {
@@ -78,7 +89,17 @@ export function IdentitiesProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     AsyncStorage.getItem(KEY)
-      .then((raw) => raw && setItems(JSON.parse(raw)))
+      .then((raw) => {
+        if (!raw) return;
+        const restored = JSON.parse(raw) as Identity[];
+        const migrated = restored.map((identity) => ({
+          ...identity,
+          misfinAddress: identity.misfinAddress ?? misfinAddressFromCert(identity.cert),
+        }));
+        setItems(migrated);
+        if (migrated.some((identity, index) => identity.misfinAddress !== restored[index]?.misfinAddress))
+          AsyncStorage.setItem(KEY, JSON.stringify(migrated)).catch(() => {});
+      })
       .catch(() => {});
   }, []);
 
@@ -95,7 +116,7 @@ export function IdentitiesProvider({ children }: { children: ReactNode }) {
     let best: { identity: Identity; scope: string } | null = null;
     for (const identity of itemsRef.current) {
       for (const scope of identity.scopes) {
-        const matches = url.startsWith(scope) || (normalized !== url && normalized.startsWith(scope));
+        const matches = scopeCoversUrl(url, scope) || (normalized !== url && scopeCoversUrl(normalized, scope));
         if (matches && (!best || scope.length > best.scope.length)) best = { identity, scope };
       }
     }

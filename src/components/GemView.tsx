@@ -411,7 +411,9 @@ function GopherRow({ line, index, ctx }: { line: Line; index: number; ctx: Ctx }
     : scheme === 'gopher' || scheme === 'gophers'
       ? gopherIcon(href)
       : scheme === 'nex'
-        ? { set: 'ion', name: 'train-outline' }
+        ? { set: 'mci', name: 'file-tree-outline' }
+        : scheme === 'guppy'
+          ? { set: 'mci', name: 'ip-network-outline' }
         : scheme === 'finger'
           ? { set: 'mci', name: 'hand-pointing-right' }
           : { set: 'ion', name: scheme === 'gemini' ? 'arrow-forward' : scheme === 'mailto' || scheme === 'misfin' ? 'mail-outline' : 'globe-outline' };
@@ -632,16 +634,16 @@ function LinkLine({
       ? gopherIcon(href)
       : scheme === 'finger'
         ? { set: 'mci', name: 'hand-pointing-right' } // finger: an actual pointing finger
+        : scheme === 'nex'
+          ? { set: 'mci', name: 'file-tree-outline' }
+          : scheme === 'guppy'
+            ? { set: 'mci', name: 'ip-network-outline' }
         : {
             set: 'ion',
             name:
               scheme === 'spartan'
                 ? 'shield-outline'
-                : scheme === 'nex'
-                  ? 'train-outline'
-                  : scheme === 'guppy'
-                    ? 'water-outline'
-                    : scheme === 'misfin'
+                : scheme === 'misfin'
                       ? 'mail-outline'
                       : scheme === 'titan'
                 ? 'cloud-upload-outline'

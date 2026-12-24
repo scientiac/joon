@@ -1,7 +1,7 @@
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { useEffect, useRef, useState } from 'react';
-import { Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
-import { capsuleScope, useIdentities, type Identity } from '../../identities';
+import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { capsuleScope, scopeCoversUrl, useIdentities, type Identity } from '../../identities';
 import { exportToFile, importFromFiles, pemParts } from '../../identityFiles';
 import { useSettings } from '../../settings';
 import { defaultSeed, huesForSeed, siteRoles, siteRoot } from '../../siteColors';
@@ -31,7 +31,7 @@ export function IdentitiesSection({ t, url, request, maxHeight, onChanged }: Pro
 
   const useHere = (identity: Identity, on: boolean) => {
     if (on) ids.addScope(identity.id, capsule);
-    else for (const s of identity.scopes) if (url.startsWith(s)) ids.removeScope(identity.id, s);
+    else for (const s of identity.scopes) if (scopeCoversUrl(url, s)) ids.removeScope(identity.id, s);
     onChanged();
   };
 
@@ -88,7 +88,7 @@ export function IdentitiesSection({ t, url, request, maxHeight, onChanged }: Pro
               onUseHere={(on) => useHere(identity, on)}
               onRemoveSite={(scope) => {
                 ids.removeScope(identity.id, scope);
-                if (url.startsWith(scope)) onChanged(); // it was active on this page: reload anonymously
+                if (scopeCoversUrl(url, scope)) onChanged(); // it was active on this page: reload anonymously
               }}
               onError={setError}
             />
@@ -279,6 +279,7 @@ function IdentityRow({
   const [renaming, setRenaming] = useState(false);
   const [name, setName] = useState(identity.name);
   const [saved, setSaved] = useState<string | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const expired = identity.expires < Date.now();
 
   const exportIt = async () => {
@@ -289,11 +290,7 @@ function IdentityRow({
       onError(String(e?.message ?? e));
     }
   };
-  const deleteIt = () =>
-    Alert.alert(`Delete “${identity.name}”?`, 'Capsules that know you by it won’t recognise you again.', [
-      { text: 'Cancel', style: 'cancel' },
-      { text: 'Delete', style: 'destructive', onPress: () => ids.remove(identity.id) },
-    ]);
+  const deleteIt = () => setConfirmDelete(true);
   const commitName = () => {
     if (name.trim()) ids.rename(identity.id, name.trim());
     setRenaming(false);
@@ -336,7 +333,7 @@ function IdentityRow({
                 numberOfLines={1}
                 style={[styles.rowDetail, { color: expired ? t.error : inUse ? t.onAccentSoft : t.muted }]}
               >
-                {expired ? `Expired · ${usedOn(identity.scopes)}` : usedOn(identity.scopes)}
+                {expired ? `Expired · ${usedOn(identity.scopes)}` : usedOn(identity.scopes)} · Added {new Date(identity.created).toLocaleDateString()}
               </Text>
             </View>
           )}
@@ -356,7 +353,7 @@ function IdentityRow({
                   key={scope}
                   t={t}
                   scope={scope}
-                  here={url.startsWith(scope)}
+                  here={scopeCoversUrl(url, scope)}
                   divider={i > 0}
                   onRemove={() => onRemoveSite(scope)}
                 />
@@ -364,11 +361,22 @@ function IdentityRow({
             )}
           </View>
           {saved && <Text style={[styles.saved, { color: t.muted }]}>Saved {saved}</Text>}
-          <View style={styles.actions}>
-            <Button t={t} variant="text" label="Rename" onPress={() => setRenaming(true)} />
-            <Button t={t} variant="text" label="Export" onPress={exportIt} />
-            <Button t={t} variant="text" label="Delete" danger onPress={deleteIt} />
-          </View>
+          {confirmDelete ? (
+            <View style={[styles.deleteConfirm, { backgroundColor: t.surface }]}>
+              <Text style={[styles.deleteTitle, { color: t.fg }]}>Delete “{identity.name}”?</Text>
+              <Text style={[styles.rowDetail, { color: t.muted }]}>Capsules that know this identity won’t recognise it again.</Text>
+              <View style={styles.actions}>
+                <Button t={t} variant="text" label="Cancel" onPress={() => setConfirmDelete(false)} />
+                <Button t={t} variant="text" label="Delete" danger onPress={() => ids.remove(identity.id)} />
+              </View>
+            </View>
+          ) : (
+            <View style={styles.actions}>
+              <Button t={t} variant="text" label="Rename" onPress={() => setRenaming(true)} />
+              <Button t={t} variant="text" label="Export" onPress={exportIt} />
+              <Button t={t} variant="text" label="Delete" danger onPress={deleteIt} />
+            </View>
+          )}
         </View>
       )}
     </View>
@@ -617,6 +625,8 @@ const styles = StyleSheet.create({
   siteRemove: { width: 36, height: 36, alignItems: 'center', justifyContent: 'center' },
   saved: { fontSize: 13 },
   actions: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end', marginHorizontal: -8 },
+  deleteConfirm: { borderRadius: 12, padding: 12, gap: 4 },
+  deleteTitle: { fontSize: 16, fontWeight: '500' },
   form: { gap: 10, paddingHorizontal: 8 },
   formActions: { flexDirection: 'row', justifyContent: 'space-between', gap: 8, marginTop: 2 },
   formActionsEnd: { justifyContent: 'flex-end' }, // a lone Create sits on the right

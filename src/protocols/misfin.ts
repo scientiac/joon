@@ -1,6 +1,7 @@
 import type { ClientCert, GeminiResponse } from '../gemini';
 import { verifyCert } from '../tofu';
 import { parse } from '../url';
+import { log } from '../log';
 import { tcpTls } from './wire';
 
 export type MisfinTarget = { url: string; recipient: string; message: string };
@@ -20,18 +21,21 @@ export async function sendMisfin(
   message: string,
   identity: ClientCert,
 ): Promise<GeminiResponse> {
-  const at = recipient.lastIndexOf('@');
-  const mailbox = recipient.slice(0, at);
-  const hostWithPort = recipient.slice(at + 1);
+  const address = recipient.trim().replace(/^misfin:\/\//i, '');
+  const at = address.lastIndexOf('@');
+  if (at <= 0) throw new Error('Misfin recipient must be a mailbox, like name@runv.club.');
+  const mailbox = address.slice(0, at);
+  const hostWithPort = address.slice(at + 1);
   const parsedHost = /^(\[[^\]]+\]|[^:]+)(?::(\d+))?$/.exec(hostWithPort);
-  if (!mailbox || !parsedHost || /[\s\r\n]/.test(recipient)) throw new Error('Enter a valid Misfin address.');
+  if (!mailbox || !parsedHost || /[\s\r\n/]/.test(address)) throw new Error('Enter a valid Misfin address.');
   const host = parsedHost[1].replace(/^\[|\]$/g, '');
+  const port = Number(parsedHost[2] ?? 1958);
+  if (!host || !Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Enter a valid Misfin address.');
   if (/[\r\n]/.test(message)) throw new Error('Misfin messages must fit on one line.');
-  const url = `misfin://${recipient}`;
+  const url = `misfin://${address}`;
   const request = `${url} ${message}\r\n`;
   if (new TextEncoder().encode(request).length > 2048) throw new Error('Misfin message is too long (2048 bytes maximum).');
-  const authority = parse(url).authority ?? '';
-  const port = Number(parsedHost[2] ?? 1958);
+  log.info(`MISFIN -> ${mailbox}@${host}:${port} (client identity supplied)`);
   const reply = await tcpTls(host, port, request, identity);
   if (reply.certFingerprint) await verifyCert(`${host}:${port}`, reply.certFingerprint.toUpperCase(), reply.certExpires ?? null, url);
   const match = /^(\d{2})(?:\s+(.*))?/.exec(reply.text);
