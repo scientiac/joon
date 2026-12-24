@@ -14,11 +14,14 @@ export type Line =
   | { kind: 'file'; url: string; mime: string; base64: string };
 
 /** Parse text/gemini into typed lines. */
-export function parseGemtext(src: string, options: { spartanPrompts?: boolean } = {}): Line[] {
+export function parseGemtext(src: string, options: { spartanPrompts?: boolean; trimFinalNewline?: boolean } = {}): Line[] {
   const out: Line[] = [];
   let pre: string[] | null = null;
   let alt = '';
-  for (const line of src.replace(/\r\n/g, '\n').split('\n')) {
+  const normalized = src.replace(/\r\n/g, '\n');
+  const content = options.trimFinalNewline ? normalized.replace(/\n$/, '') : normalized;
+  if (options.trimFinalNewline && content === '') return out;
+  for (const line of content.split('\n')) {
     if (line.startsWith('```')) {
       if (pre) {
         out.push({ kind: 'pre', text: pre.join('\n'), alt });

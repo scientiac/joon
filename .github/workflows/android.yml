@@ -119,7 +119,19 @@ jobs:
           JOON_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           JOON_KEY_ALIAS: joon
           JOON_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: ./gradlew assembleRelease --no-daemon -PreactNativeArchitectures=arm64-v8a
+        run: |
+          for attempt in 1 2 3; do
+            if [ "$attempt" -eq 1 ]; then
+              ./gradlew assembleRelease --no-daemon -PreactNativeArchitectures=arm64-v8a && exit 0
+            else
+              ./gradlew assembleRelease --no-daemon --refresh-dependencies -PreactNativeArchitectures=arm64-v8a && exit 0
+            fi
+            if [ "$attempt" -lt 3 ]; then
+              echo "Gradle assemble failed; retrying with refreshed dependencies (attempt $((attempt + 1))/3)."
+              sleep $((attempt * 10))
+            fi
+          done
+          exit 1
 
       # Play takes an app bundle with every ABI; Play then serves each phone its own.
       - name: Bundle for Google Play
@@ -131,7 +143,16 @@ jobs:
           JOON_KEY_ALIAS: joon
           JOON_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          ./gradlew bundleRelease --no-daemon
+          for attempt in 1 2 3; do
+            if [ "$attempt" -eq 1 ]; then
+              ./gradlew bundleRelease --no-daemon && break
+            else
+              ./gradlew bundleRelease --no-daemon --refresh-dependencies && break
+            fi
+            if [ "$attempt" -eq 3 ]; then exit 1; fi
+            echo "Gradle bundle failed; retrying with refreshed dependencies (attempt $((attempt + 1))/3)."
+            sleep $((attempt * 10))
+          done
           VERSION=$(node -p "require('../app.json').expo.version")
           cp app/build/outputs/bundle/release/app-release.aab "../joon-${VERSION}-${VERSION_CODE}.aab"
 
