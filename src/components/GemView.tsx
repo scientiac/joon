@@ -28,7 +28,7 @@ import Animated, {
   withDecay,
   type SharedValue,
 } from 'react-native-reanimated';
-import { hasAnsi, parseAnsi } from '../ansi';
+import { hasAnsi, parseAnsi, stripAnsi } from '../ansi';
 import { MONO, MONO_BOLD } from '../fonts';
 import type { Line } from '../gemtext';
 import type { Theme } from '../theme';
@@ -362,14 +362,17 @@ const HEADINGS = {
   3: { size: 16, line: 24, weight: '500' },
 } as const;
 
-function gopherRowHeight(t: Theme) {
-  return Math.round(14 * t.scale * 1.45);
+// JetBrains Mono's full-block and box-drawing glyphs span y=-300..1020 (1.32× em).
+// Keep line height just under 1.32× (floored) so adjacent ASCII-art rows touch with no gap.
+function monoMetrics(t: Theme) {
+  const fontSize = 14 * t.scale;
+  return { fontSize, lineHeight: Math.floor(fontSize * 1.31) };
 }
 
 function GopherRow({ line, index, ctx }: { line: Line; index: number; ctx: Ctx }) {
   const { t, visited } = ctx;
   const s = t.scale;
-  const h = gopherRowHeight(t);
+  const { fontSize, lineHeight: h } = monoMetrics(t);
   const text = line.kind === 'link' ? line.label : (line as any).text ?? '';
   const shown = text === '' ? ' ' : text;
   const isLink = line.kind === 'link';
@@ -398,9 +401,9 @@ function GopherRow({ line, index, ctx }: { line: Line; index: number; ctx: Ctx }
       <Text
         numberOfLines={1}
         ellipsizeMode="clip"
-        style={[styles.gopherLineText, { color: isLink ? t.accent : t.fg, fontSize: 14 * s, lineHeight: h }, isVisited && styles.visited]}
+        style={[styles.gopherLineText, { color: isLink ? t.accent : t.fg, fontSize, lineHeight: h }, isVisited && styles.visited]}
       >
-        {hasAnsi(text) && !isLink ? <Ansi text={shown} t={t} /> : <Highlight text={shown} find={ctx.find} index={index} t={t} />}
+        {hasAnsi(text) ? <Ansi text={shown} t={t} /> : <Highlight text={shown} find={ctx.find} index={index} t={t} />}
       </Text>
     </>
   );
@@ -409,11 +412,13 @@ function GopherRow({ line, index, ctx }: { line: Line; index: number; ctx: Ctx }
     return (
       <Pressable
         onPress={() => ctx.onLink(href)}
-        onLongPress={(e) => ctx.onLinkMenu(href, line.label, { x: e.nativeEvent.pageX, y: e.nativeEvent.pageY })}
+        onLongPress={(e) =>
+          ctx.onLinkMenu(href, stripAnsi(line.label), { x: e.nativeEvent.pageX, y: e.nativeEvent.pageY })
+        }
         android_ripple={{ color: t.ripple }}
         accessibilityRole="link"
         accessibilityHint={href}
-        style={[styles.gopherRow, { minHeight: h }]}
+        style={[styles.gopherRow, { height: h }]}
       >
         {content}
       </Pressable>
@@ -421,7 +426,7 @@ function GopherRow({ line, index, ctx }: { line: Line; index: number; ctx: Ctx }
   }
 
   return (
-    <Pressable onLongPress={() => ctx.onSelectText?.(index)} style={[styles.gopherRow, { minHeight: h }]}>
+    <Pressable onLongPress={() => ctx.onSelectText?.(index)} style={[styles.gopherRow, { height: h }]}>
       {content}
     </Pressable>
   );
@@ -471,7 +476,8 @@ const GemLine = memo(function GemLine({ line, index, ctx }: { line: Line; index:
           </Text>
         </View>
       );
-    case 'pre':
+    case 'pre': {
+      const { fontSize, lineHeight } = monoMetrics(t);
       return (
         <View style={styles.preWrap}>
           {!!line.alt && (
@@ -483,7 +489,7 @@ const GemLine = memo(function GemLine({ line, index, ctx }: { line: Line; index:
             <View style={[styles.gopherPageWrap, { backgroundColor: t.surface, borderColor: t.border }]}>
               <Text
                 onLongPress={() => ctx.onSelectText?.(index)}
-                style={[styles.gopherLineText, { color: t.fg, fontSize: 14 * s, lineHeight: Math.round(14 * s * 1.45), paddingHorizontal: 12 }]}
+                style={[styles.gopherLineText, { color: t.fg, fontSize, lineHeight, paddingHorizontal: 12 }]}
               >
                 {hasAnsi(line.text) ? <Ansi text={line.text} t={t} /> : hi(line.text)}
               </Text>
@@ -491,6 +497,7 @@ const GemLine = memo(function GemLine({ line, index, ctx }: { line: Line; index:
           </PreScroll>
         </View>
       );
+    }
     case 'welcome':
       return <Welcome t={t} />;
     case 'notice':

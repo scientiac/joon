@@ -2,7 +2,7 @@
   "expo": {
     "name": "Joon",
     "slug": "joon",
-    "version": "1.9.0",
+    "version": "1.10.0",
     "orientation": "default",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "automatic",
@@ -37,6 +37,17 @@
             },
             {
               "scheme": "finger"
+            }
+          ]
+        },
+        {
+          "action": "SEND",
+          "category": [
+            "DEFAULT"
+          ],
+          "data": [
+            {
+              "mimeType": "text/plain"
             }
           ]
         }
