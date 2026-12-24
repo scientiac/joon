@@ -407,7 +407,12 @@ export const Navigator = memo(function Navigator(p: Props) {
       {/* Invisible tap-catcher: tapping the page closes the navigator. No dimming — the
           peel's shadow separates it from the page. Commit only on a completed tap so an
           edge-swipe back gesture that's cancelled mid-way never contracts it. */}
-      <Animated.View pointerEvents={open ? 'auto' : 'none'} style={StyleSheet.absoluteFill}>
+      <Animated.View
+        // While answering, let the page receive drags so the user can scroll for context.
+        // Page links still close the navigator through their normal navigation action.
+        pointerEvents={open && section !== 'input' ? 'auto' : 'none'}
+        style={StyleSheet.absoluteFill}
+      >
         <Pressable
           pressRetentionOffset={RETAIN}
           style={StyleSheet.absoluteFill}

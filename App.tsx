@@ -2361,7 +2361,8 @@ function Browser({ home }: { home: string }) {
                     onFits={live ? onMainFits : undefined}
                     onSelectText={live ? enterSelect : undefined}
                     follow={!!shown?.stream}
-                    navTop={shown?.stream ? navTopSV : undefined}
+                    navTop={live ? navTopSV : undefined}
+                    reserveNavigatorSpace={live && open && section === 'input'}
                   />
                 ) : (
                   // Not loaded yet (a restored tab with no saved copy): focusing loads it.

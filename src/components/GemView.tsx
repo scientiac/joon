@@ -62,6 +62,7 @@ type Props = {
   find?: Find;
   follow?: boolean; // a live stream: stay at the newest line while you're at the bottom
   navTop?: SharedValue<number>; // live peel top edge from screen bottom, so a stream ends above it
+  reserveNavigatorSpace?: boolean; // keep page content above the open input and keyboard
 };
 
 /** Find in page: highlight `query`; the active match is occurrence `occ` on line `line`. */
@@ -86,8 +87,20 @@ type Ctx = Pick<
 export const GemView = memo(
   forwardRef<FlatList<Line> | null, Props>(function GemView(props, ref) {
     const { lines, t, pageHost, visited, media, onMedia, onView, onLink, onLinkMenu, onSaveFile, onSelectText } = props;
-    const { onScroll, contentStyle, refreshing, onRefresh, restoreY, find, canRefresh, onReady, onFits, follow, navTop } =
-      props;
+    const {
+      onScroll,
+      contentStyle,
+      refreshing,
+      onRefresh,
+      restoreY,
+      find,
+      canRefresh,
+      onReady,
+      onFits,
+      follow,
+      navTop,
+      reserveNavigatorSpace,
+    } = props;
     const insets = useSafeAreaInsets();
     const { height: screenH } = useWindowDimensions();
     const viewH = useRef(0);
@@ -120,8 +133,8 @@ export const GemView = memo(
     useImperativeHandle(ref, () => list.current as FlatList<Line>, [list]);
     // On a stream, end the viewport right above the navigator/input/keyboard so older
     // content clips at the top and the newest lines are never covered.
-    const streamWrapStyle = useAnimatedStyle(() => {
-      if (!follow || !navTop) return { paddingBottom: 0 };
+    const viewportOcclusionStyle = useAnimatedStyle(() => {
+      if ((!follow && !reserveNavigatorSpace) || !navTop) return { paddingBottom: 0 };
       const maxPad = Math.max(0, screenH - insets.top - 24);
       return { paddingBottom: Math.min(maxPad, Math.max(0, navTop.get())) };
     });
@@ -171,7 +184,7 @@ export const GemView = memo(
 
     if (gopherPage) {
       return (
-        <Animated.View style={[styles.fill, { opacity: ready ? 1 : 0 }, streamWrapStyle]}>
+        <Animated.View style={[styles.fill, { opacity: ready ? 1 : 0 }, viewportOcclusionStyle]}>
           <Animated.ScrollView
             ref={vScroll as any}
             onScroll={onScroll}
@@ -218,7 +231,7 @@ export const GemView = memo(
     }
 
     return (
-      <Animated.View style={[styles.fill, { opacity: ready ? 1 : 0 }, streamWrapStyle]}>
+      <Animated.View style={[styles.fill, { opacity: ready ? 1 : 0 }, viewportOcclusionStyle]}>
         <Animated.FlatList
           ref={list as any}
           data={lines}
