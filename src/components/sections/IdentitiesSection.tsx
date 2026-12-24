@@ -26,6 +26,9 @@ export function IdentitiesSection({ t, url, request, maxHeight, onChanged }: Pro
   const [creating, setCreating] = useState(ids.items.length === 0);
   const [openId, setOpenId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [pendingImport, setPendingImport] = useState<{ cert: string; key: string } | null>(null);
+  const [importName, setImportName] = useState('');
+  const [importing, setImporting] = useState(false);
   const current = ids.forUrl(url);
   const capsule = capsuleScope(url);
 
@@ -37,6 +40,7 @@ export function IdentitiesSection({ t, url, request, maxHeight, onChanged }: Pro
 
   const added = (identity: Identity) => {
     setCreating(false);
+    setPendingImport(null);
     setError(null);
     if (request) useHere(identity, true); // the capsule asked: use it right away
   };
@@ -44,9 +48,26 @@ export function IdentitiesSection({ t, url, request, maxHeight, onChanged }: Pro
   const importFile = async () => {
     try {
       const files = await importFromFiles();
-      if (files) added(await ids.importPem(files.cert, files.key));
+      if (files) {
+        setPendingImport(files);
+        setImportName('');
+        setError(null);
+      }
     } catch (e: any) {
       setError(String(e?.message ?? e));
+    }
+  };
+
+  const confirmFileImport = async () => {
+    const name = importName.trim();
+    if (!pendingImport || !name || importing) return;
+    setImporting(true);
+    try {
+      added(await ids.importPem(pendingImport.cert, pendingImport.key, name));
+    } catch (e: any) {
+      setError(String(e?.message ?? e));
+    } finally {
+      setImporting(false);
     }
   };
 
@@ -58,7 +79,7 @@ export function IdentitiesSection({ t, url, request, maxHeight, onChanged }: Pro
         action={
           creating
             ? ids.items.length
-              ? { label: 'Cancel', onPress: () => setCreating(false) }
+              ? { label: 'Cancel', onPress: () => { setCreating(false); setPendingImport(null); } }
               : undefined
             : { label: 'New', icon: 'add', onPress: () => setCreating(true) }
         }
@@ -66,7 +87,28 @@ export function IdentitiesSection({ t, url, request, maxHeight, onChanged }: Pro
       <ScrollView keyboardShouldPersistTaps="handled" style={styles.shrink} contentContainerStyle={styles.body}>
         {request && <RequestBanner t={t} request={request} host={displayUrl(capsule).host} />}
 
-        {creating && (
+        {creating && pendingImport && (
+          <View style={styles.form}>
+            <Text style={[styles.rowDetail, { color: t.muted }]}>Name this identity so you can tell it apart.</Text>
+            <TextInput
+              disableFullscreenUI
+              value={importName}
+              onChangeText={setImportName}
+              autoCapitalize="words"
+              placeholder="Identity name"
+              placeholderTextColor={t.muted}
+              style={[styles.field, { color: t.fg, backgroundColor: t.surface }]}
+              returnKeyType="done"
+              onSubmitEditing={confirmFileImport}
+            />
+            <View style={styles.formActions}>
+              <Button t={t} variant="text" label="Choose another" onPress={() => setPendingImport(null)} disabled={importing} />
+              <Button t={t} label={importing ? 'Adding…' : 'Add identity'} icon="add" loading={importing} disabled={!importName.trim()} onPress={confirmFileImport} />
+            </View>
+          </View>
+        )}
+
+        {creating && !pendingImport && (
           <CreateForm
             t={t}
             onImport={importFile}
@@ -438,7 +480,7 @@ function CreateForm({
   t: Theme;
   onCreate: (name: string, years: number, misfinAddress?: string) => Promise<void>;
   onImport: () => void;
-  onPaste: (cert: string, key: string, name?: string) => Promise<void>;
+  onPaste: (cert: string, key: string, name: string) => Promise<void>;
 }) {
   const [mode, setMode] = useState<'create' | 'paste'>('create');
   const [name, setName] = useState('');
@@ -465,10 +507,11 @@ function CreateForm({
       if (!name.trim()) return setError('Needs a username.');
       return run(() => onCreate(name.trim(), Number(years), misfinAddress.trim() || undefined));
     }
+    if (!name.trim()) return setError('Name this identity.');
     // Either field may hold both blocks; read them together.
     return run(() => {
       const { cert, key } = pemParts(`${certText}\n${keyText}`);
-      return onPaste(cert, key, name.trim() || undefined); // no name: the certificate's own
+      return onPaste(cert, key, name.trim());
     });
   };
   const pemField = [styles.field, styles.pemField, { color: t.fg, backgroundColor: t.surface }];
@@ -491,8 +534,8 @@ function CreateForm({
         disableFullscreenUI
         value={name}
         onChangeText={setName}
-        // The name goes into the certificate: capsules see it, many as your username.
-        placeholder="Username"
+        // Generated certificates use this as CN; imported certificates use it as the local label.
+        placeholder={mode === 'create' ? 'Username' : 'Identity name'}
         placeholderTextColor={t.muted}
         style={[styles.field, { color: t.fg, backgroundColor: t.surface }]}
         onSubmitEditing={mode === 'create' ? submit : undefined}

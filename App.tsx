@@ -811,14 +811,22 @@ function Browser({ home }: { home: string }) {
   }, []);
   openMisfinRef.current = openMisfin;
 
-  const onMisfinSend = useCallback(async (recipient: string, message: string, identityId: string) => {
+  const onMisfinSend = useCallback(async (recipient: string, message: string, identityId: string, copyToSelf = false) => {
     setMisfinSending(true);
     try {
+      const identityRecord = identities.items.find((item) => item.id === identityId);
       const identity = await identities.clientCertForId(identityId);
       if (!identity) throw new Error('Misfin identity key is unavailable.');
       const res = await sendMisfin(recipient, message, identity);
       if (res.status >= 20 && res.status < 30) {
-        setToast({ id: Date.now(), url: res.url, title: 'Message sent', detail: res.meta || recipient, full: `Message sent to ${recipient}`, retry: false, kind: 'info' });
+        if (copyToSelf) {
+          if (!identityRecord?.misfinAddress) throw new Error('This identity has no Misfin address for the copy.');
+          const copy = await sendMisfin(identityRecord.misfinAddress, message, identity);
+          if (copy.status < 20 || copy.status >= 30) {
+            throw new Error(`Message sent, but the copy to you failed: ${copy.status} ${copy.meta}`.trim());
+          }
+        }
+        setToast({ id: Date.now(), url: res.url, title: 'Message sent', detail: res.meta || recipient, full: copyToSelf ? `Message sent to ${recipient} and copied to ${identityRecord?.misfinAddress}` : `Message sent to ${recipient}`, retry: false, kind: 'info' });
       } else if (res.status >= 60 && res.status < 70) {
         setCertRequest({ url: res.url, status: res.status, meta: res.meta });
         openSection('identities');
@@ -1894,19 +1902,26 @@ function Browser({ home }: { home: string }) {
     collapseThen(() => load(url));
   }, [certWarning, collapseThen, load]);
   const pageHost = useMemo(() => displayUrl(pageUrl).host, [pageUrl]);
-  // Lagrange's urlRoot for the capsule-home pill shown at the bottom of a sub-page.
+  // Lagrange's urlRoot for the capsule-home pill shown at the bottom of a page,
+  // including when the current page is already the capsule root.
   const siteHome = useMemo<SiteHome | undefined>(() => {
     if (!page || isInternal(page.url)) return undefined;
     const scheme = parse(page.url).scheme;
-    if (scheme !== 'gemini' && scheme !== 'gopher' && scheme !== 'gophers') return undefined;
+    if (!['gemini', 'gopher', 'gophers', 'spartan', 'nex', 'guppy'].includes(scheme)) return undefined;
     const root = siteRoot(page.url);
-    if (visitKey(page.url) === visitKey(root)) return undefined;
+    const current = visitKey(page.url) === visitKey(root);
     const rp = parse(root);
     const user = /^\/~([^/?]+)\/?$/.exec(rp.path) ?? /^\/users\/([^/?]+)\/?$/i.exec(rp.path);
     const label = user ? (rp.path.startsWith('/~') ? `~${user[1]}` : `users/${user[1]}`) : (rp.authority ?? root);
-    return { url: root, label };
+    return { url: root, label, current };
   }, [page]);
-  const goSiteHome = useCallback((url: string) => collapseThen(() => load(url)), [collapseThen, load]);
+  const goSiteHome = useCallback((url: string) => {
+    if (pageRef.current && visitKey(pageRef.current.url) === visitKey(url)) {
+      list.current?.scrollToOffset({ offset: 0, animated: true });
+      return;
+    }
+    collapseThen(() => load(url));
+  }, [collapseThen, load]);
 
   // Which identity this page is shown to (recomputed when identities change).
   const identityName = useMemo(
@@ -2416,6 +2431,7 @@ function Browser({ home }: { home: string }) {
                     lines={live ? lines : idleLines}
                     t={pt}
                     pageHost={live ? pageHost : displayUrl(tab?.url ?? '').host}
+                    pageScheme={live && page ? parse(page.url).scheme : parse(tab?.url ?? '').scheme}
                     visited={visited}
                     media={live ? media : NO_MEDIA}
                     onMedia={live ? toggleMedia : noop}
@@ -2458,6 +2474,7 @@ function Browser({ home }: { home: string }) {
                     lines={outgoingLines}
                     t={t}
                     pageHost={displayUrl(outgoing.url).host}
+                    pageScheme={parse(outgoing.url).scheme}
                     visited={visited}
                     media={NO_MEDIA}
                     onMedia={noop}
@@ -2724,6 +2741,7 @@ const Neighbour = memo(function Neighbour({
         lines={lines}
         t={nt}
         pageHost={displayUrl(info.url).host}
+        pageScheme={parse(info.url).scheme}
         visited={visited}
         media={NO_MEDIA}
         onMedia={noop}
