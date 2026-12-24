@@ -12,6 +12,7 @@
 // Identity keys travel over your LAN in plain HTTP here. That's acceptable for
 // development only; the release build never sends them anywhere.
 const crypto = require('node:crypto');
+const dgram = require('node:dgram');
 const net = require('node:net');
 const tls = require('node:tls');
 
@@ -224,7 +225,7 @@ async function tlsTcpRequest(req) {
   }
 }
 
-function tlsExchange({ host, port, payload }, tls12Only, timeoutMs = 15000) {
+function tlsExchange({ host, port, payload, cert, key }, tls12Only, timeoutMs = 15000) {
   return new Promise((resolve, reject) => {
     let peer = {};
     const chunks = [];
@@ -237,6 +238,7 @@ function tlsExchange({ host, port, payload }, tls12Only, timeoutMs = 15000) {
         rejectUnauthorized: false,
         minVersion: 'TLSv1.2',
         ...(tls12Only ? { maxVersion: 'TLSv1.2' } : {}),
+        ...(cert && key ? { cert, key } : {}),
       },
       () => {
         try {
@@ -280,6 +282,84 @@ function tcpRequest({ host, port, payload }, timeoutMs = 15000) {
     socket.on('close', () => {
       const buf = Buffer.concat(chunks);
       resolve({ text: buf.toString('utf8'), base64: buf.toString('base64') });
+    });
+  });
+}
+
+function guppyRequest({ host, port, url }, timeoutMs = 15000) {
+  const request = Buffer.from(`${url}\r\n`, 'utf8');
+  if (request.length > 2048) return Promise.reject(new Error('Guppy request is too long.'));
+  return new Promise((resolve, reject) => {
+    const socket = dgram.createSocket('udp4');
+    const chunks = [];
+    const pending = new Map();
+    const started = Date.now();
+    let header = null;
+    let expected = null;
+    let firstSeq = null;
+    let lastAck = null;
+    let size = 0;
+    let retries = 0;
+    let retryTimer = null;
+    let finished = false;
+    const finish = (err, value) => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(retryTimer);
+      socket.close();
+      if (err) reject(err);
+      else resolve(value);
+    };
+    const send = (data) => socket.send(data, (err) => err && finish(err));
+    const armRetry = () => {
+      clearTimeout(retryTimer);
+      retryTimer = setTimeout(() => {
+        if (finished) return;
+        if (Date.now() - started >= timeoutMs || ++retries > 8)
+          return finish(new Error('Guppy request timed out'));
+        send(header === null ? request : Buffer.from(`${lastAck}\r\n`, 'ascii'));
+        armRetry();
+      }, 800);
+    };
+    socket.on('error', (err) => finish(err));
+    socket.on('message', (packet) => {
+      retries = 0;
+      const end = packet.indexOf('\r\n');
+      if (end < 0) return;
+      const line = packet.subarray(0, end).toString('utf8');
+      const data = packet.subarray(end + 2);
+      if (header === null && /^[134](?: .*)?$/.test(line)) {
+        return finish(null, { header: line, bodyBase64: '' });
+      }
+      const seq = Number(line.split(' ', 1)[0]);
+      if (!Number.isInteger(seq) || seq < 6 || seq > 2147483647) return;
+      if (header === null) {
+        if (!/^\d+\s+\S/.test(line)) return;
+        header = line;
+        firstSeq = seq;
+        expected = seq;
+      }
+      send(Buffer.from(`${seq}\r\n`, 'ascii'));
+      lastAck = seq;
+      if (seq >= expected && !pending.has(seq)) pending.set(seq, data);
+      while (pending.has(expected)) {
+        const body = pending.get(expected);
+        pending.delete(expected);
+        const eof = expected !== firstSeq && body.length === 0;
+        if (!eof) {
+          size += body.length;
+          if (size > MAX_BYTES) return finish(new Error('Guppy response is too large (over 32 MB).'));
+          chunks.push(body);
+        }
+        expected++;
+        if (eof) return finish(null, { header, bodyBase64: Buffer.concat(chunks).toString('base64') });
+      }
+      armRetry();
+    });
+    socket.connect(port, host, (err) => {
+      if (err) return finish(err);
+      send(request);
+      armRetry();
     });
   });
 }
@@ -392,6 +472,12 @@ async function geminiBridge(req, res) {
       const body = await readJson(req);
       const out = await tcpRequest(body);
       console.log(`[tcp] ${body.host}:${body.port} ${out.base64.length * 0.75 | 0} bytes`);
+      return send(res, 200, out);
+    }
+    if (req.url.startsWith('/__gemini/guppy')) {
+      const body = await readJson(req);
+      const out = await guppyRequest(body, body.timeoutMs || 15000);
+      console.log(`[guppy] ${body.host}:${body.port} ${out.bodyBase64.length * 0.75 | 0} bytes`);
       return send(res, 200, out);
     }
     if (req.url.startsWith('/__gemini/keygen')) {

@@ -48,6 +48,7 @@ type Props = {
   onMedia: (href: string) => void; // load/preview or put away an image/audio link
   onView: (uri: string) => void; // full-screen image
   onLink: (href: string) => void;
+  onInputRequest?: (url: string, prompt: string) => void;
   onLinkMenu: (href: string, label: string, at: { x: number; y: number }) => void; // at: where the finger is
   onSelectText?: (lineIndex?: number) => void; // long-press on text: switch to whole-page text selection
   onSaveFile: (line: FileLine) => void;
@@ -77,6 +78,7 @@ type Ctx = Pick<
   | 'onMedia'
   | 'onView'
   | 'onLink'
+  | 'onInputRequest'
   | 'onLinkMenu'
   | 'onSaveFile'
   | 'find'
@@ -86,7 +88,20 @@ type Ctx = Pick<
 /** Renders a page. Nothing else on screen but the capsule. */
 export const GemView = memo(
   forwardRef<FlatList<Line> | null, Props>(function GemView(props, ref) {
-    const { lines, t, pageHost, visited, media, onMedia, onView, onLink, onLinkMenu, onSaveFile, onSelectText } = props;
+    const {
+      lines,
+      t,
+      pageHost,
+      visited,
+      media,
+      onMedia,
+      onView,
+      onLink,
+      onInputRequest,
+      onLinkMenu,
+      onSaveFile,
+      onSelectText,
+    } = props;
     const {
       onScroll,
       contentStyle,
@@ -173,8 +188,8 @@ export const GemView = memo(
     }, [ready]);
 
     const ctx = useMemo<Ctx>(
-      () => ({ t, pageHost, visited, media, onMedia, onView, onLink, onLinkMenu, onSaveFile, find, onSelectText }),
-      [t, pageHost, visited, media, onMedia, onView, onLink, onLinkMenu, onSaveFile, find, onSelectText],
+      () => ({ t, pageHost, visited, media, onMedia, onView, onLink, onInputRequest, onLinkMenu, onSaveFile, find, onSelectText }),
+      [t, pageHost, visited, media, onMedia, onView, onLink, onInputRequest, onLinkMenu, onSaveFile, find, onSelectText],
     );
     const gopherPage = lines.length > 0 && lines.every((l) => (l as any).gopher || l.kind === 'notice');
     const renderItem = useCallback(
@@ -395,9 +410,11 @@ function GopherRow({ line, index, ctx }: { line: Line; index: number; ctx: Ctx }
     ? null
     : scheme === 'gopher' || scheme === 'gophers'
       ? gopherIcon(href)
-      : scheme === 'finger'
-        ? { set: 'mci', name: 'hand-pointing-right' }
-        : { set: 'ion', name: scheme === 'gemini' ? 'arrow-forward' : scheme === 'mailto' ? 'mail-outline' : 'globe-outline' };
+      : scheme === 'nex'
+        ? { set: 'ion', name: 'train-outline' }
+        : scheme === 'finger'
+          ? { set: 'mci', name: 'hand-pointing-right' }
+          : { set: 'ion', name: scheme === 'gemini' ? 'arrow-forward' : scheme === 'mailto' || scheme === 'misfin' ? 'mail-outline' : 'globe-outline' };
   const isVisited = isLink && visited.has(visitKey(href));
 
   const content = (
@@ -596,7 +613,14 @@ function LinkLine({
   }
   const scheme = href.split(':')[0].toLowerCase();
   const smol =
-    scheme === 'gemini' || scheme === 'titan' || scheme === 'gopher' || scheme === 'gophers' || scheme === 'finger'; // opens in Joon
+    scheme === 'gemini' ||
+    scheme === 'titan' ||
+    scheme === 'gopher' ||
+    scheme === 'gophers' ||
+    scheme === 'finger' ||
+    scheme === 'spartan' ||
+    scheme === 'nex' ||
+    scheme === 'guppy' || scheme === 'misfin'; // opens in Joon
   const host = smol ? displayUrl(href).host : '';
   const otherCapsule = smol && host !== ctx.pageHost;
   const visited = ctx.visited.has(visitKey(href));
@@ -611,7 +635,15 @@ function LinkLine({
         : {
             set: 'ion',
             name:
-              scheme === 'titan'
+              scheme === 'spartan'
+                ? 'shield-outline'
+                : scheme === 'nex'
+                  ? 'train-outline'
+                  : scheme === 'guppy'
+                    ? 'water-outline'
+                    : scheme === 'misfin'
+                      ? 'mail-outline'
+                      : scheme === 'titan'
                 ? 'cloud-upload-outline'
                 : scheme === 'gemini'
                   ? otherCapsule
@@ -636,7 +668,7 @@ function LinkLine({
     <View>
       <View style={styles.linkClip}>
         <Pressable
-          onPress={() => ctx.onLink(href)}
+          onPress={() => (line.input ? ctx.onInputRequest?.(href, line.label) : ctx.onLink(href))}
           onLongPress={(e) => ctx.onLinkMenu(href, line.label, { x: e.nativeEvent.pageX, y: e.nativeEvent.pageY })}
           android_ripple={{ color: t.ripple }}
           accessibilityRole="link"

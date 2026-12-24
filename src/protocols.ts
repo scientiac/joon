@@ -1,39 +1,22 @@
 // Gopher, Gophers (Gopher over TLS) and Finger alongside Gemini (the main protocol).
 // Responses are mapped onto the same response shape Gemini uses, so the rest of the
 // app (pages, history, cache, tabs, media) handles them unchanged.
-import GeminiSocket from '../modules/gemini-socket';
-import { bridgePost, fetchGemini, TIMEOUT_MS, type ClientCert, type GeminiResponse } from './gemini';
+import { fetchGemini, TIMEOUT_MS, type ClientCert, type GeminiResponse } from './gemini';
 import type { Line } from './gemtext';
 import { log } from './log';
 import { mimeFromUrl } from './media';
 import { verifyCert } from './tofu';
 import { parse } from './url';
+import { fetchSpartan } from './protocols/spartan';
+import { fetchNex } from './protocols/nex';
+import { fetchGuppy } from './protocols/guppy';
+import { tcp, tcpTls } from './protocols/wire';
 
 const MAX_BYTES = 32 * 1024 * 1024; // matches native GeminiSocket and dev bridge
 
 export const GOPHER_MENU = 'text/x-gopher-menu';
-export const SUPPORTED_SCHEMES = ['gemini', 'gopher', 'gophers', 'finger'];
+export const SUPPORTED_SCHEMES = ['gemini', 'gopher', 'gophers', 'finger', 'spartan', 'nex', 'guppy'];
 export const isBrowsable = (url: string) => SUPPORTED_SCHEMES.includes(url.split(':')[0].toLowerCase());
-
-async function tcp(host: string, port: number, payload: string): Promise<{ text: string; base64: string }> {
-  if (GeminiSocket) return GeminiSocket.tcp(host, port, payload, TIMEOUT_MS);
-  const { res, text } = await bridgePost('/tcp', { host, port, payload });
-  const json = JSON.parse(text);
-  if (!res.ok || json.error) throw new Error(json.error ?? `Bridge error ${res.status}`);
-  return json;
-}
-
-async function tcpTls(
-  host: string,
-  port: number,
-  payload: string,
-): Promise<{ text: string; base64: string; certFingerprint?: string | null; certExpires?: number | null }> {
-  if (GeminiSocket) return GeminiSocket.tcpTls(host, port, payload, TIMEOUT_MS);
-  const { res, text } = await bridgePost('/tls', { host, port, payload });
-  const json = JSON.parse(text);
-  if (!res.ok || json.error) throw new Error(json.error ?? `Bridge error ${res.status}`);
-  return json;
-}
 
 function hostPortOf(url: string, fallback: number) {
   const auth = parse(url).authority ?? '';
@@ -278,7 +261,11 @@ export async function fetchAny(
   const scheme = parse(url).scheme;
   if (scheme === 'gopher' || scheme === 'gophers') return fetchGopher(url);
   if (scheme === 'finger') return fetchFinger(url);
-  return fetchGemini(url, identityFor, onProgress);
+  if (scheme === 'spartan') return fetchSpartan(url);
+  if (scheme === 'nex') return fetchNex(url);
+  if (scheme === 'guppy') return fetchGuppy(url);
+  if (scheme === 'gemini') return fetchGemini(url, identityFor, onProgress);
+  throw new Error(`Unsupported protocol: ${scheme || '(missing)'}`);
 }
 
 /** Fetch media or a download from any supported protocol, including http(s) links. */

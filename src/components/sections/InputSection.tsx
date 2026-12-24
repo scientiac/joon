@@ -4,7 +4,7 @@ import { useEffect, useRef, useState, type ComponentRef } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { MAX_URL_BYTES, utf8Length } from '../../gemini';
 import type { Theme } from '../../theme';
-import { displayUrl, withoutQuery } from '../../url';
+import { displayUrl, parse, withoutQuery } from '../../url';
 import { RETAIN } from '../m3';
 
 export type InputRequest = { url: string; status: number; meta: string };
@@ -63,7 +63,12 @@ export function InputSection({
   };
 
   // The answer travels in the URL, which Gemini caps at 1024 bytes.
-  const remaining = MAX_URL_BYTES - utf8Length(`${withoutQuery(request.url)}?${encodeURIComponent(text)}`);
+  const scheme = parse(request.url).scheme;
+  const remaining =
+    scheme === 'spartan'
+      ? Number.POSITIVE_INFINITY
+      : (scheme === 'guppy' ? 2046 : MAX_URL_BYTES) -
+        utf8Length(`${withoutQuery(request.url)}?${encodeURIComponent(text)}`);
   const canSend = text.length > 0 && remaining >= 0 && !sending;
 
   const submit = async () => {
