@@ -628,6 +628,7 @@ class GeminiSocketModule : Module() {
     // return the server certificate info alongside text/base64 for TOFU pinning.
     AsyncFunction("tcpTls") { host: String, port: Int, payload: String, timeoutMs: Int, certPem: String?, keyPem: String?, promise: Promise ->
       background(promise, "ERR_TCP_TLS") {
+        require((certPem == null) == (keyPem == null)) { "Client identity needs both a certificate and a private key." }
         connect(contextFor(certPem, keyPem), host, port, timeoutMs).use { s ->
           val info = certInfo(s)
           s.outputStream.apply { write(payload.toByteArray(Charsets.UTF_8)); flush() }

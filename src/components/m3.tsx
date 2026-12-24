@@ -289,8 +289,8 @@ export function SchemeIcon({ url, size, color }: { url: string; size: number; co
     return <MaterialCommunityIcons name="tunnel-outline" size={size} color={color} />;
   if (scheme === 'finger') return <MaterialCommunityIcons name="hand-pointing-right" size={size} color={color} />;
   if (scheme === 'spartan') return <Ionicons name="shield-outline" size={size} color={color} />;
-  if (scheme === 'nex') return <Ionicons name="train-outline" size={size} color={color} />;
-  if (scheme === 'guppy') return <Ionicons name="water-outline" size={size} color={color} />;
+  if (scheme === 'nex') return <MaterialCommunityIcons name="file-tree-outline" size={size} color={color} />;
+  if (scheme === 'guppy') return <MaterialCommunityIcons name="ip-network-outline" size={size} color={color} />;
   if (scheme === 'misfin') return <Ionicons name="mail-outline" size={size} color={color} />;
   if (scheme === 'titan') return <Ionicons name="cloud-upload-outline" size={size} color={color} />;
   return <Ionicons name={scheme === 'gemini' ? 'planet-outline' : 'globe-outline'} size={size} color={color} />;

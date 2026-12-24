@@ -214,6 +214,7 @@ function send(res, status, obj) {
 
 async function tlsTcpRequest(req) {
   const { host } = req;
+  if (Boolean(req.cert) !== Boolean(req.key)) throw new Error('Client identity needs both a certificate and a private key.');
   try {
     return await tlsExchange(req, tls12Hosts.has(host));
   } catch (e) {
@@ -450,6 +451,7 @@ async function geminiBridge(req, res) {
     }
     if (req.url.startsWith('/__gemini/tls')) {
       const body = await readJson(req);
+      console.log(`[tls] -> ${body.host}:${body.port}${body.cert && body.key ? ' (client identity attached)' : ' (no client identity)'}`);
       const out = await tlsTcpRequest(body);
       console.log(`[tls] ${body.host}:${body.port} ${(out.base64.length * 0.75) | 0} bytes`);
       return send(res, 200, out);

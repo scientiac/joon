@@ -2,6 +2,8 @@
 // Pure JS (no Expo imports) so it can be unit-tested in Node.
 import forge from 'node-forge';
 
+const MISFIN_USER_ID_OID = '0.9.2342.19200300.100.1.1';
+
 export type BuiltCert = {
   cert: string;
   key: string;
@@ -31,7 +33,12 @@ export function buildCert(
   const mailbox = misfinAddress?.trim() ?? '';
   const at = mailbox.lastIndexOf('@');
   if (mailbox && (at <= 0 || at === mailbox.length - 1 || /[\s\r\n]/.test(mailbox))) throw new Error('Misfin address must be mailbox@host.');
-  const subject = [{ name: 'commonName', value: name }, ...(mailbox ? [{ name: 'userId', value: mailbox.slice(0, at) }] : [])];
+  const subject = [
+    { name: 'commonName', value: name },
+    ...(mailbox
+      ? [{ type: MISFIN_USER_ID_OID, name: 'userId', shortName: 'UID', value: mailbox.slice(0, at) }]
+      : []),
+  ];
   cert.setSubject(subject);
   cert.setIssuer(subject);
   if (mailbox) cert.setExtensions([{ name: 'subjectAltName', altNames: [{ type: 2, value: mailbox.slice(at + 1) }] }]);
@@ -57,7 +64,7 @@ export function importCert(certPem: string, keyPem: string): BuiltCert {
   const pub = cert.publicKey as forge.pki.rsa.PublicKey;
   if (!pub.n || pub.n.compareTo(priv.n) !== 0) throw new Error("The key doesn't belong to this certificate.");
   const cn = cert.subject.getField('CN')?.value as string | undefined;
-  const uid = cert.subject.getField('UID')?.value as string | undefined;
+  const uid = cert.subject.attributes.find((attribute) => attribute.type === MISFIN_USER_ID_OID)?.value as string | undefined;
   const altNames = (cert.getExtension('subjectAltName') as any)?.altNames as
     | { type: number; value?: string }[]
     | undefined;
@@ -70,6 +77,21 @@ export function importCert(certPem: string, keyPem: string): BuiltCert {
     expires: cert.validity.notAfter.getTime(),
     misfinAddress: uid && domain ? `${uid}@${domain}` : undefined,
   };
+}
+
+/** Read the Misfin USER_ID and DNS identity from an existing client certificate. */
+export function misfinAddressFromCert(certPem: string): string | undefined {
+  try {
+    const cert = forge.pki.certificateFromPem(certPem);
+    const uid = cert.subject.attributes.find((attribute) => attribute.type === MISFIN_USER_ID_OID)?.value as string | undefined;
+    const altNames = (cert.getExtension('subjectAltName') as any)?.altNames as
+      | { type: number; value?: string }[]
+      | undefined;
+    const domain = altNames?.find((alt) => alt.type === 2)?.value;
+    return uid && domain ? `${uid}@${domain}` : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** SHA-256 over the certificate's DER encoding, as colon-separated hex. */

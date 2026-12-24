@@ -32,7 +32,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { Visit } from '../history';
 import type { Color, Theme } from '../theme';
 import { siteRoot } from '../siteColors';
-import { displayUrl } from '../url';
+import { displayUrl, parse } from '../url';
 import { RETAIN } from './m3';
 import { TOAST_H, ToastCard, toastDuration, type Toast } from './Toast';
 import { HistorySection, type ReloadInterval } from './sections/HistorySection';
@@ -115,6 +115,7 @@ type Props = {
   misfinIdentities: Identity[];
   misfinSending: boolean;
   onMisfinSend: (recipient: string, message: string, identityId: string) => void;
+  onMisfinIdentities: () => void;
   onOpen: () => void;
   onClose: () => void;
   onTouchClose: () => void; // closed by tapping outside (back right after this is swallowed)
@@ -407,6 +408,7 @@ export const Navigator = memo(function Navigator(p: Props) {
   });
 
   const { host, path } = displayUrl(p.url);
+  const scheme = parse(p.url).scheme;
 
   return (
     <>
@@ -500,6 +502,7 @@ export const Navigator = memo(function Navigator(p: Props) {
                           <Text style={{ color: t.muted }}>Search or enter address</Text>
                         ) : (
                           <>
+                            <Text style={{ color: t.muted }}>{scheme}://</Text>
                             <Text style={{ color: t.fg, fontWeight: '500' }}>{host}</Text>
                             <Text style={{ color: t.muted }}>{path}</Text>
                           </>
@@ -703,7 +706,7 @@ export const Navigator = memo(function Navigator(p: Props) {
                   />
                 )}
                 {section === 'misfin' && p.misfinTarget && (
-                  <MisfinSection t={t} recipient={p.misfinTarget.recipient} message={p.misfinTarget.message} identities={p.misfinIdentities} sending={p.misfinSending} maxHeight={maxSection} onSend={p.onMisfinSend} />
+                  <MisfinSection t={t} recipient={p.misfinTarget.recipient} message={p.misfinTarget.message} identities={p.misfinIdentities} sending={p.misfinSending} maxHeight={maxSection} onSend={p.onMisfinSend} onOpenIdentities={p.onMisfinIdentities} />
                 )}
                 {section === 'identities' && (
                   <IdentitiesSection

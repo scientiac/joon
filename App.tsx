@@ -2603,6 +2603,7 @@ function Browser({ home }: { home: string }) {
         misfinIdentities={identities.items}
         misfinSending={misfinSending}
         onMisfinSend={onMisfinSend}
+        onMisfinIdentities={() => openSection('identities')}
         onOpen={openNav}
         onClose={close}
         onTouchClose={touchClose}
