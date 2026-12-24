@@ -99,6 +99,12 @@ jobs:
       - name: Prebuild
         run: npx expo prebuild --platform android --clean --no-install
 
+      # setup-java already provides the JDK used by this build. The included React
+      # Native build-logic does not need Foojay to download another toolchain, and
+      # resolving that extra plugin can fail independently of the Android build.
+      - name: Disable unused Foojay toolchain resolver
+        run: node scripts/disable-foojay-resolver.js
+
       - name: Restore release keystore
         id: keystore
         env:
