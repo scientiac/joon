@@ -1,5 +1,6 @@
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { memo, useEffect, useRef, useState, type ComponentRef, type ReactNode } from 'react';
+import { GestureDetector, type PanGesture } from 'react-native-gesture-handler';
 import {
   ActivityIndicator,
   Keyboard,
@@ -77,6 +78,7 @@ const FADE: CSSTransitionProperties = {
 export type SiteHome = { url: string; label: string; current?: boolean };
 
 type Props = {
+  tabSwipeGesture: PanGesture;
   t: Theme;
   open: boolean;
   section: Section;
@@ -222,11 +224,11 @@ export const Navigator = memo(function Navigator(p: Props) {
   // Section height: grows only once the pill is (nearly) out; shrinks first on close.
   useEffect(() => {
     if (active && measured?.section !== section) return; // wait for this section's own size
-    sectionTarget.current = active ? Math.min(measured!.height, maxSection) : 0;
+    const target = active ? Math.min(measured!.height, maxSection) : 0;
     if (active && openV.get() < 0.9) {
-      sectionV.set(withDelay(PHASE_MS, withSpring(sectionTarget.current, PHASE))); // pill first
+      sectionV.set(withDelay(PHASE_MS, withSpring(target, PHASE))); // pill first
     } else {
-      sectionV.set(withSpring(sectionTarget.current, active ? SPRING : PHASE));
+      sectionV.set(withSpring(target, active ? SPRING : PHASE));
     }
   }, [active, section, measured, maxSection, sectionV, openV]);
   // Closed: forget the size, so reopening (maybe with more tabs or history) measures afresh.
@@ -260,12 +262,16 @@ export const Navigator = memo(function Navigator(p: Props) {
   }, [streamActive, hasStream]);
   useAnimatedReaction(
     () => {
+      // Keep the closed pill's width stable during the open spring. Otherwise a
+      // page swap can hide the pill at the same time the row opens, making it fold
+      // to a circle and then grow back out.
+      if (open) return -1;
       if (homeW.get() <= 0) return 0;
       if (hasStream.get()) return 1;
       return hasSiteHome.get() ? p.atEnd.get() : 0;
     },
     (val, prev) => {
-      if (val !== prev) {
+      if (val >= 0 && val !== prev) {
         siteV.set(withSpring(val, PHASE));
         scheduleOnRN(setPillShown, val > 0.5);
       }
@@ -311,22 +317,11 @@ export const Navigator = memo(function Navigator(p: Props) {
     setText(internal ? '' : p.url);
   }, [editing, p.url, internal]);
 
-  // Start the springs on the UI thread the instant a finger lands, instead of
-  // waiting for React to re-render first; the effects above then agree.
-  // The motion starts the instant a finger lands, but opening/closing only commits
-  // when the tap completes. A touch that gets cancelled (above all, Android's
-  // edge-swipe back gesture, which begins as a touch) springs back instead, so a
-  // back swipe can't close the navigator early and then also go back a page.
-  const openRef = useRef(open);
-  openRef.current = open;
-  const sectionTarget = useRef(0);
-  const committed = useRef(false);
-  const previewOpen = () => {
-    committed.current = false;
-    openV.set(withSpring(1, PHASE));
-  };
+  // Opening waits for a completed tap. Starting the spring on touch-down made a
+  // horizontal tab swipe briefly peel the navigator open before the pan won.
+  const swipeCancelledTap = useRef(false);
+  const pressStartX = useRef<number | null>(null);
   const previewClose = () => {
-    committed.current = false;
     if (sectionV.get() > 1) {
       sectionV.set(withSpring(0, PHASE));
       openV.set(withDelay(PHASE_MS, withSpring(0, PHASE)));
@@ -335,22 +330,13 @@ export const Navigator = memo(function Navigator(p: Props) {
     }
   };
   const commitOpen = () => {
-    committed.current = true;
+    if (swipeCancelledTap.current) return;
     p.onOpen();
   };
   const commitClose = () => {
-    committed.current = true;
     previewClose();
     p.onTouchClose();
   };
-  // onPress (if any) runs right after onPressOut; give it a moment, then undo the
-  // preview only if the tap never committed.
-  const settleIfCancelled = () =>
-    setTimeout(() => {
-      if (committed.current) return;
-      openV.set(withSpring(openRef.current ? 1 : 0, PHASE));
-      sectionV.set(withSpring(openRef.current ? sectionTarget.current : 0, PHASE));
-    }, 60);
 
   // Whole navigator: tucks away on scroll; rides the keyboard frame by frame.
   const liftStyle = useAnimatedStyle(() => ({
@@ -441,6 +427,7 @@ export const Navigator = memo(function Navigator(p: Props) {
         style={[styles.anchor, { bottom: p.bottom, left: insets.left, right: insets.right }, anchorStyle]}
         pointerEvents="box-none"
       >
+        <GestureDetector gesture={p.tabSwipeGesture}>
         <Animated.View style={[styles.peel, { backgroundColor: t.chrome }, peelStyle]}>
           {/* Control row: laid out at full width, anchored right, uncovered as the peel grows. */}
           <View style={[styles.row, { width: W }]}>
@@ -735,14 +722,32 @@ export const Navigator = memo(function Navigator(p: Props) {
             <Pressable
               pressRetentionOffset={RETAIN}
               style={styles.collapsedHit}
-              onPressIn={previewOpen}
+              onTouchStart={(e) => {
+                pressStartX.current = e.nativeEvent.pageX;
+              }}
+              onTouchMove={(e) => {
+                if (pressStartX.current === null || Math.abs(e.nativeEvent.pageX - pressStartX.current) < 24) return;
+                swipeCancelledTap.current = true;
+              }}
+              onTouchEnd={() => {
+                pressStartX.current = null;
+                setTimeout(() => {
+                  swipeCancelledTap.current = false;
+                }, 140);
+              }}
+              onTouchCancel={() => {
+                pressStartX.current = null;
+                setTimeout(() => {
+                  swipeCancelledTap.current = false;
+                }, 140);
+              }}
               onPress={commitOpen}
-              onPressOut={settleIfCancelled}
               accessibilityRole="button"
               accessibilityLabel="Open navigator"
             />
           )}
         </Animated.View>
+        </GestureDetector>
       </Animated.View>
 
       {/* Toast layer: separate from the navigator so it stays visible even when the
