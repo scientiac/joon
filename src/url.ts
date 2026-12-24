@@ -86,6 +86,10 @@ const DEFAULT_PORT: Record<string, string> = {
   gopher: '70',
   gophers: '70',
   finger: '79',
+  spartan: '300',
+  nex: '1900',
+  guppy: '6775',
+  misfin: '1958',
 };
 
 /**

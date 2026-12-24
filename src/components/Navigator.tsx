@@ -45,8 +45,10 @@ import { TrustSection, type CertWarning } from './sections/TrustSection';
 import { SettingsSection } from './sections/SettingsSection';
 import { TitanSection } from './sections/TitanSection';
 import type { TitanDraft, TitanTarget } from '../titan';
+import type { Identity } from '../identities';
+import { MisfinSection } from './sections/MisfinSection';
 
-export type Section = 'none' | 'history' | 'settings' | 'identities' | 'input' | 'titan' | 'tabs' | 'find' | 'trust';
+export type Section = 'none' | 'history' | 'settings' | 'identities' | 'input' | 'titan' | 'misfin' | 'tabs' | 'find' | 'trust';
 
 export const COLLAPSED = 56; // the navigator circle
 const ROW = 56; // control row height when open (same as the circle, so the icon never shifts)
@@ -109,6 +111,10 @@ type Props = {
   onTitanSaveSiteToken: (token: string) => void;
   onTitanUpload: (draft: TitanDraft) => void;
   titanSending: boolean;
+  misfinTarget?: { recipient: string; message: string };
+  misfinIdentities: Identity[];
+  misfinSending: boolean;
+  onMisfinSend: (recipient: string, message: string, identityId: string) => void;
   onOpen: () => void;
   onClose: () => void;
   onTouchClose: () => void; // closed by tapping outside (back right after this is swallowed)
@@ -695,6 +701,9 @@ export const Navigator = memo(function Navigator(p: Props) {
                     onUpload={p.onTitanUpload}
                     onCancel={p.onClose}
                   />
+                )}
+                {section === 'misfin' && p.misfinTarget && (
+                  <MisfinSection t={t} recipient={p.misfinTarget.recipient} message={p.misfinTarget.message} identities={p.misfinIdentities} sending={p.misfinSending} maxHeight={maxSection} onSend={p.onMisfinSend} />
                 )}
                 {section === 'identities' && (
                   <IdentitiesSection

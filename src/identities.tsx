@@ -20,6 +20,7 @@ export type Identity = {
   created: number;
   expires: number;
   scopes: string[];
+  misfinAddress?: string;
 };
 
 const KEY = 'joon.identities.v1';
@@ -57,7 +58,8 @@ type Ctx = {
   /** The identity whose scope covers `url` (longest match wins). */
   forUrl: (url: string) => { identity: Identity; scope: string } | null;
   clientCertFor: (url: string) => Promise<ClientCert | null>;
-  create: (name: string, years: number) => Promise<Identity>;
+  clientCertForId: (id: string) => Promise<ClientCert | null>;
+  create: (name: string, years: number, misfinAddress?: string) => Promise<Identity>;
   importPem: (cert: string, key: string, name?: string) => Promise<Identity>;
   rename: (id: string, name: string) => void;
   remove: (id: string) => Promise<void>;
@@ -122,6 +124,16 @@ export function IdentitiesProvider({ children }: { children: ReactNode }) {
     [forUrl, keyFor],
   );
 
+  const clientCertForId = useCallback(
+    async (id: string) => {
+      const identity = itemsRef.current.find((item) => item.id === id);
+      if (!identity) return null;
+      const key = await keyFor(id);
+      return key ? { cert: identity.cert, key } : null;
+    },
+    [keyFor],
+  );
+
   const save = useCallback(
     async (built: BuiltCert, name: string) => {
       const identity: Identity = {
@@ -132,6 +144,7 @@ export function IdentitiesProvider({ children }: { children: ReactNode }) {
         created: Date.now(),
         expires: built.expires,
         scopes: [],
+        misfinAddress: built.misfinAddress,
       };
       await SecureStore.setItemAsync(keyName(identity.id), built.key);
       keys.current.set(identity.id, built.key);
@@ -142,9 +155,9 @@ export function IdentitiesProvider({ children }: { children: ReactNode }) {
   );
 
   const create = useCallback(
-    async (name: string, years: number) => {
+    async (name: string, years: number, misfinAddress?: string) => {
       const key = await generateKey();
-      return save(buildCert(key, name, years, randomHex), name);
+      return save(buildCert(key, name, years, randomHex, misfinAddress), name);
     },
     [save],
   );
@@ -200,8 +213,8 @@ export function IdentitiesProvider({ children }: { children: ReactNode }) {
   );
 
   const value = useMemo(
-    () => ({ items, forUrl, clientCertFor, create, importPem, rename, remove, addScope, removeScope, exportPem }),
-    [items, forUrl, clientCertFor, create, importPem, rename, remove, addScope, removeScope, exportPem],
+    () => ({ items, forUrl, clientCertFor, clientCertForId, create, importPem, rename, remove, addScope, removeScope, exportPem }),
+    [items, forUrl, clientCertFor, clientCertForId, create, importPem, rename, remove, addScope, removeScope, exportPem],
   );
   return <IdentitiesContext.Provider value={value}>{children}</IdentitiesContext.Provider>;
 }
