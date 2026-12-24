@@ -4,8 +4,9 @@
 //  1. Seed: the "~user" (or "/users/name") part of the path if there is one,
 //     otherwise the host — so people on shared hosts get their own colours.
 //  2. Hash: Lagrange's CRC-32 variant (initial value 0, result not inverted).
-//  3. Primary hue: low byte of the hash picks one of 12 curated hues; other bits
-//     shift all hues ±10°, choose a companion ("alt") hue, and de-pink some sites.
+//  3. Joon spreads a site seed over the full hue wheel and derives a companion hue
+//     from a second mixed hash. This keeps colours stable per site while avoiding
+//     Lagrange's curated twelve-hue mapping.
 import { argbFromRgb, Hct, hexFromArgb, TonalPalette } from '@material/material-color-utilities';
 import { parse } from './url';
 
@@ -69,23 +70,12 @@ export function themeHash(seed: string): number {
   return crc >>> 0;
 }
 
-// red, reddish orange, yellowish orange, yellow, greenish yellow, green,
-// bluish green, cyan, sky blue, blue, violet, pink (HSL degrees)
-const HUES = [5, 25, 40, 56, 95, 120, 160, 180, 208, 231, 270, 334];
-const ALT_HUES: [number, number][] = [
-  [2, 3],
-  [8, 3],
-  [7, 6],
-  [5, 7],
-  [8, 2],
-  [2, 3],
-  [2, 8],
-  [2, 5],
-  [6, 10],
-  [3, 11],
-  [8, 9],
-  [7, 8],
-];
+function mix32(value: number): number {
+  let x = value >>> 0;
+  x = Math.imul(x ^ (x >>> 16), 0x7feb352d);
+  x = Math.imul(x ^ (x >>> 15), 0x846ca68b);
+  return (x ^ (x >>> 16)) >>> 0;
+}
 
 /** Lagrange's HSL hue → the matching HCT hue Material's palettes use. */
 function hctHue(hslHue: number): number {
@@ -98,7 +88,7 @@ function hctHue(hslHue: number): number {
 
 export type SiteHues = { primary: number; alt: number; key: string };
 
-/** Primary and companion hue for a URL, exactly as Lagrange picks them. */
+/** Primary and companion hue for a URL, derived from its stable site seed. */
 export function siteHues(url: string): SiteHues {
   return huesForSeed(themeSeed(url));
 }
@@ -106,13 +96,17 @@ export function siteHues(url: string): SiteHues {
 /** Primary and companion hue for a seed string (for previews while typing a seed). */
 export function huesForSeed(seedText: string): SiteHues {
   const seed = themeHash(seedText);
-  const shift = seed & 0xc00000 ? (seed & 0x200000 ? 10 : -10) : 0; // "hue shift for more variability"
-  let prim = (seed & 0xff) % HUES.length;
-  if (prim === 11 && seed & 0x4000000) prim = ((prim + seed) & 0xf) % 12; // "de-pink some sites"
-  const altIndex = seed & 0x4 ? 1 : 0;
-  const primary = HUES[prim] + shift;
-  const alt = HUES[ALT_HUES[prim][altIndex]] + shift;
-  return { primary: hctHue(primary), alt: hctHue(alt), key: `${prim}:${shift}:${altIndex}` };
+  const primary = mix32(seed) % 360;
+  let alt = mix32(seed ^ 0x9e3779b9) % 360;
+  const separation = Math.abs(primary - alt);
+  if (Math.min(separation, 360 - separation) < 72) alt = (alt + 144) % 360;
+  const primaryHue = hctHue(primary);
+  const altHue = hctHue(alt);
+  return {
+    primary: primaryHue,
+    alt: altHue,
+    key: `${Math.round(primaryHue)}:${Math.round(altHue)}`,
+  };
 }
 
 export type SiteRoles = {
@@ -137,10 +131,12 @@ const cache = new Map<string, SiteRoles>();
 // Chroma per palette: vivid accents, surfaces clearly tinted, so each capsule
 // reads as its own place. The companion hue colours the secondary roles, giving
 // sites Lagrange's two-tone character.
-const CHROMA = { primary: 64, secondary: 36, neutral: 14, neutralVariant: 22 };
+const CHROMA = { primary: 68, secondary: 40, neutral: 14, neutralVariant: 22 };
 
 export function siteRoles(hues: SiteHues, dark: boolean): SiteRoles {
-  const key = `${hues.key}-${dark}`;
+  // Include the resolved hues as well as the seed choice. This prevents an older
+  // cached palette from surviving when Joon's hue mapping changes during refresh.
+  const key = `${hues.key}-${hues.primary.toFixed(2)}-${hues.alt.toFixed(2)}-${dark}`;
   const hit = cache.get(key);
   if (hit) return hit;
   const P = TonalPalette.fromHueAndChroma(hues.primary, CHROMA.primary);
