@@ -33,7 +33,7 @@ import type { Visit } from '../history';
 import type { Color, Theme } from '../theme';
 import { siteRoot } from '../siteColors';
 import { displayUrl, parse } from '../url';
-import { RETAIN } from './m3';
+import { RETAIN, SchemeIcon } from './m3';
 import { TOAST_H, ToastCard, toastDuration, type Toast } from './Toast';
 import { HistorySection, type ReloadInterval } from './sections/HistorySection';
 import { IdentitiesSection } from './sections/IdentitiesSection';
@@ -64,7 +64,7 @@ const SPRING = { duration: 380, dampingRatio: 0.86, reduceMotion: ReduceMotion.S
 // Two-phase motion: horizontal (circle ↔ pill) and vertical (pill ↔ section) happen one
 // after the other, in mirror order. Opening: grow the pill, then the section.
 // Closing: fold the section into the pill, then the pill into the circle.
-const PHASE = { duration: 300, dampingRatio: 1, reduceMotion: ReduceMotion.System };
+const PHASE = { duration: 300, dampingRatio: 1.1, reduceMotion: ReduceMotion.System };
 export const PHASE_MS = 210; // when the second phase starts (slight overlap keeps it fluid)
 // Material You colours are native resources Reanimated can't blend, so state
 // changes fade a pre-coloured layer's opacity instead of animating colour.
@@ -74,7 +74,7 @@ const FADE: CSSTransitionProperties = {
   transitionTimingFunction: cubicBezier(0.23, 1, 0.32, 1),
 };
 
-export type SiteHome = { url: string; label: string };
+export type SiteHome = { url: string; label: string; current?: boolean };
 
 type Props = {
   t: Theme;
@@ -114,7 +114,7 @@ type Props = {
   misfinTarget?: { recipient: string; message: string };
   misfinIdentities: Identity[];
   misfinSending: boolean;
-  onMisfinSend: (recipient: string, message: string, identityId: string) => void;
+  onMisfinSend: (recipient: string, message: string, identityId: string, copyToSelf?: boolean) => void;
   onMisfinIdentities: () => void;
   onOpen: () => void;
   onClose: () => void;
@@ -180,6 +180,7 @@ export const Navigator = memo(function Navigator(p: Props) {
     isNavigationBarTranslucentAndroid: true,
   });
   const input = useRef<ComponentRef<typeof TextInput>>(null);
+  const preserveAddressOnEdit = useRef(false);
   const [text, setText] = useState(p.url);
   const [kbHeight, setKbHeight] = useState(0);
   // The open section's height, tagged with the section it belongs to: a height left
@@ -302,7 +303,12 @@ export const Navigator = memo(function Navigator(p: Props) {
   // (autoFocus), which also avoids Android not repainting a field that was hidden.
   const internal = p.url.startsWith('about:'); // the welcome / new-tab page
   useEffect(() => {
-    if (editing) setText(internal ? '' : p.url);
+    if (!editing) return;
+    if (preserveAddressOnEdit.current) {
+      preserveAddressOnEdit.current = false;
+      return;
+    }
+    setText(internal ? '' : p.url);
   }, [editing, p.url, internal]);
 
   // Start the springs on the UI thread the instant a finger lands, instead of
@@ -359,18 +365,20 @@ export const Navigator = memo(function Navigator(p: Props) {
   // The peel itself: circle → capsule-home pill (at page end) or bar → bar + section.
   const peelStyle = useAnimatedStyle(() => {
     const v = openV.get();
-    const sv = siteV.get() * (1 - v); // hand off smoothly to the full row when opened
-    const siteExtra = Math.min(W - COLLAPSED, homeW.get() > 0 ? homeW.get() + PAD : 0);
+    const closedExtra = siteV.get() * Math.min(W - COLLAPSED, homeW.get() > 0 ? homeW.get() + PAD : 0);
     return {
-      width: COLLAPSED + Math.max(v * (W - COLLAPSED), sv * siteExtra),
+      // Interpolate between the closed target (circle or capsule-home pill) and the
+      // open row. Taking max() of the two independent widths made the edge reverse
+      // direction mid-close as the pill width began growing while the row shrank.
+      width: COLLAPSED + closedExtra + v * (W - COLLAPSED - closedExtra),
       height: COLLAPSED + v * (ROW - COLLAPSED) + sectionV.get(),
-      borderRadius: interpolate(Math.max(v, sv), [0, 1], [COLLAPSED / 2, RADIUS]),
+      borderRadius: RADIUS,
     };
   });
   const siteHomeStyle = useAnimatedStyle(() => ({
     opacity:
       interpolate(siteV.get(), [0.25, 0.9], [0, 1], Extrapolation.CLAMP) *
-      interpolate(openV.get(), [0, 0.3], [1, 0], Extrapolation.CLAMP),
+      interpolate(openV.get(), [0, 0.34], [1, 0], Extrapolation.CLAMP),
   }));
 
   const toastStyle = useAnimatedStyle(() => {
@@ -491,6 +499,7 @@ export const Navigator = memo(function Navigator(p: Props) {
                       style={styles.display}
                       disabled={!open}
                       onPress={() => {
+                        preserveAddressOnEdit.current = true;
                         setText(internal ? '' : p.url);
                         p.onSection('history');
                       }}
@@ -564,11 +573,11 @@ export const Navigator = memo(function Navigator(p: Props) {
                         }
                         android_ripple={{ color: t.ripple }}
                         accessibilityRole="button"
-                        accessibilityLabel={`Go to ${p.siteHome.label} home`}
-                        accessibilityHint="Long-press for link options"
+                        accessibilityLabel={p.siteHome.current ? `Scroll to top of ${p.siteHome.label}` : `Go to ${p.siteHome.label} home`}
+                        accessibilityHint={p.siteHome.current ? undefined : 'Long-press for link options'}
                         style={styles.siteHomeButton}
                       >
-                        <Ionicons name="planet-outline" size={16} color={t.accent} />
+                        <SchemeIcon url={p.siteHome.url} size={16} color={t.accent} />
                         <Text numberOfLines={1} style={[styles.siteHomeText, { color: t.fg }]}>
                           {p.siteHome.label}
                         </Text>

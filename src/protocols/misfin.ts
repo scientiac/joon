@@ -31,9 +31,11 @@ export async function sendMisfin(
   const host = parsedHost[1].replace(/^\[|\]$/g, '');
   const port = Number(parsedHost[2] ?? 1958);
   if (!host || !Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Enter a valid Misfin address.');
-  if (/[\r\n]/.test(message)) throw new Error('Misfin messages must fit on one line.');
+  // Misfin messages are UTF-8 Gemtext; LF separates their lines. CR is reserved
+  // for the request's final CRLF, so normalize platform line endings to LF.
+  const body = message.replace(/\r\n?/g, '\n');
   const url = `misfin://${address}`;
-  const request = `${url} ${message}\r\n`;
+  const request = `${url} ${body}\r\n`;
   if (new TextEncoder().encode(request).length > 2048) throw new Error('Misfin message is too long (2048 bytes maximum).');
   log.info(`MISFIN -> ${mailbox}@${host}:${port} (client identity supplied)`);
   const reply = await tcpTls(host, port, request, identity);
