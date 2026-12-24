@@ -73,6 +73,7 @@ import {
   usePreviewColors,
   useTheme,
   useThemeFor,
+  type Color,
   type Theme,
 } from './src/theme';
 import { dataUri, isDownloadable } from './src/media';
@@ -1321,7 +1322,7 @@ function Browser({ home }: { home: string }) {
       openEntry(
         { url: target.url, scrollY: handoff ?? target.scrollY, page: shown ?? undefined },
         true,
-        splitOnRef.current, // split: the page stays mounted in its pane
+        splitOnRef.current, // split panes stay mounted; normal tab switches need a fresh view identity
       );
     },
     [close, openEntry],
@@ -1593,6 +1594,9 @@ function Browser({ home }: { home: string }) {
   // text never ghost over each other. The new page stays hidden until it's fully drawn.
   const [revealedId, setRevealedId] = useState<number | null>(null);
   const onMainReady = useCallback(() => {
+    // An unloaded tab briefly renders an empty GemView while its page is fetched.
+    // Keep the pinned neighbour visible until the real target page reports ready.
+    if (tabHandoff && !page) return;
     settleStrip();
     const id = pageRef.current?.id ?? null;
     requestAnimationFrame(() =>
@@ -1601,7 +1605,7 @@ function Browser({ home }: { home: string }) {
         setOutgoing(null);
       }),
     );
-  }, [settleStrip]);
+  }, [settleStrip, tabHandoff, page]);
   // Short pages never scroll, so GemView reports whether the content fits on screen.
   // Only clear on a true → false transition so restoring to the bottom of a long page keeps the pill.
   const onMainFits = useCallback(
@@ -1625,7 +1629,16 @@ function Browser({ home }: { home: string }) {
   );
   const startSettling = useCallback(() => {
     sliding.current = true;
-    setTimeout(settleStrip, 900);
+    const fallback = () => {
+      // A first paint from the empty loading page isn't the handoff target. Wait for
+      // the request to produce its page before allowing the preview panel to leave.
+      if (!pageRef.current) {
+        setTimeout(fallback, 900);
+        return;
+      }
+      settleStrip();
+    };
+    setTimeout(fallback, 900);
   }, [settleStrip]);
 
   // Prepared pages for panels beside this one (the built-in empty page, or a live stream
@@ -2480,7 +2493,7 @@ function Browser({ home }: { home: string }) {
                   key={outgoing.id}
                   pointerEvents="none"
                   style={StyleSheet.absoluteFill}
-                  exiting={reduced ? undefined : FadeOut.duration(120)} // fade through: out first…
+                  exiting={reduced || page?.noFade ? undefined : FadeOut.duration(120)} // tab handoffs have their own transition
                 >
                   <GemView
                     lines={outgoingLines}
@@ -2513,6 +2526,7 @@ function Browser({ home }: { home: string }) {
               side={-1}
               x={pageX}
               width={screenW}
+              transitionBg={t.bg}
               visited={visited}
               contentStyle={contentStyle}
             />
@@ -2526,6 +2540,7 @@ function Browser({ home }: { home: string }) {
               side={1}
               x={pageX}
               width={screenW}
+              transitionBg={t.bg}
               visited={visited}
               contentStyle={contentStyle}
             />
@@ -2712,8 +2727,9 @@ function SplitBars({ dark }: { dark: boolean }) {
 }
 
 /**
- * The real neighbouring tab, rendered just off-screen beside the page (in its own
- * colours, at its own scroll position), so a swipe reveals exactly what you'll get.
+ * The real neighbouring tab, rendered just off-screen beside the page at its own
+ * scroll position. Its text uses the destination palette while the outer background
+ * stays with the current tab until the slide lands.
  * Falls back to a placeholder only for tabs with nothing in memory or the cache.
  */
 const Neighbour = memo(function Neighbour({
@@ -2723,6 +2739,7 @@ const Neighbour = memo(function Neighbour({
   side,
   x,
   width,
+  transitionBg,
   visited,
   contentStyle,
 }: {
@@ -2732,6 +2749,7 @@ const Neighbour = memo(function Neighbour({
   side: 1 | -1;
   x: SharedValue<number>;
   width: number;
+  transitionBg: Color;
   visited: Set<string>;
   contentStyle: object;
 }) {
@@ -2746,9 +2764,9 @@ const Neighbour = memo(function Neighbour({
     opacity: x.get() === 0 ? 0 : 1,
     transform: [{ translateX: x.get() + side * width }],
   }));
-  if (!page) return <TabPeek info={info} side={side} x={x} width={width} />;
+  if (!page) return <TabPeek info={info} side={side} x={x} width={width} transitionBg={transitionBg} />;
   return (
-    <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, { backgroundColor: nt.bg }, style]}>
+    <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, { backgroundColor: transitionBg }, style]}>
       <GemView
         lines={lines}
         t={nt}
@@ -2772,10 +2790,10 @@ const Neighbour = memo(function Neighbour({
 });
 
 /**
- * The neighbouring tab, waiting just off-screen beside the page. It moves with the
- * page strip and is painted in the colours that tab will have, so the hand-off is seamless.
+ * The neighbouring tab, waiting just off-screen beside the page. Its preview text uses
+ * the destination palette; the app background and system bars change when it lands.
  */
-function TabPeek({ info, side, x, width }: { info: TabInfo; side: 1 | -1; x: SharedValue<number>; width: number }) {
+function TabPeek({ info, side, x, width, transitionBg }: { info: TabInfo; side: 1 | -1; x: SharedValue<number>; width: number; transitionBg: Color }) {
   const preview = usePreviewColors();
   const c = preview(info.url);
   const empty = info.url.startsWith('about:');
@@ -2789,7 +2807,7 @@ function TabPeek({ info, side, x, width }: { info: TabInfo; side: 1 | -1; x: Sha
   return (
     <Animated.View
       pointerEvents="none"
-      style={[StyleSheet.absoluteFill, styles.peek, { backgroundColor: c.bg }, style]}
+      style={[StyleSheet.absoluteFill, styles.peek, { backgroundColor: transitionBg }, style]}
     >
       {/* Just the name and the address while the page itself is on its way. */}
       <Text numberOfLines={2} style={[styles.peekTitle, { color: c.fg }]}>
