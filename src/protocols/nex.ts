@@ -24,7 +24,10 @@ export async function fetchNex(url: string): Promise<GeminiResponse> {
   const mime = directory ? 'application/x-nex-directory' : /\.gmi$/i.test(p.path) ? 'text/gemini' : extensionMime || TEXT_MIME;
   if (mime.startsWith('text/') || mime === 'application/json' || mime.endsWith('+json') || mime === 'application/x-nex-directory') {
     const charset = /charset=([^;\s]+)/i.exec(mime)?.[1] ?? 'utf-8';
-    return { url, status: 20, meta: mime, body: decodeText(base64, charset) };
+    const body = decodeText(base64, charset);
+    // Nex ends responses by closing TCP; a file's ordinary final newline is
+    // content formatting, not a second blank row for the page renderer.
+    return { url, status: 20, meta: mime, body: body.replace(/\r?\n$/, '') };
   }
   return { url, status: 20, meta: mime, body: '', bodyBase64: base64 };
 }

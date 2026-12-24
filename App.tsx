@@ -217,9 +217,9 @@ function streamLines(page: Page): Line[] {
   const meta = (s.header ?? '').slice(3).trim().toLowerCase();
   const body =
     meta === '' || meta.startsWith('text/gemini')
-      ? parseGemtext(s.text).map((l) => (l.kind === 'link' ? { ...l, href: resolveUrl(l.url, page.url) } : l))
+      ? parseGemtext(s.text, { trimFinalNewline: true }).map((l) => (l.kind === 'link' ? { ...l, href: resolveUrl(l.url, page.url) } : l))
       : // Plain text (chat lines): one wrapped line each, not one wide preformatted block.
-        s.text.split('\n').map((text): Line => ({ kind: 'text', text }));
+        s.text.replace(/\r\n/g, '\n').replace(/\n$/, '').split('\n').map((text): Line => ({ kind: 'text', text }));
   return [{ kind: 'notice', text: status }, ...body];
 }
 
