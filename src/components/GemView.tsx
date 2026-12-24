@@ -43,6 +43,7 @@ type Props = {
   lines: Line[];
   t: Theme;
   pageHost: string;
+  pageScheme: string;
   visited: Set<string>;
   media: Record<string, MediaState>;
   onMedia: (href: string) => void; // load/preview or put away an image/audio link
@@ -73,6 +74,7 @@ type Ctx = Pick<
   Props,
   | 't'
   | 'pageHost'
+  | 'pageScheme'
   | 'visited'
   | 'media'
   | 'onMedia'
@@ -92,6 +94,7 @@ export const GemView = memo(
       lines,
       t,
       pageHost,
+      pageScheme,
       visited,
       media,
       onMedia,
@@ -188,8 +191,8 @@ export const GemView = memo(
     }, [ready]);
 
     const ctx = useMemo<Ctx>(
-      () => ({ t, pageHost, visited, media, onMedia, onView, onLink, onInputRequest, onLinkMenu, onSaveFile, find, onSelectText }),
-      [t, pageHost, visited, media, onMedia, onView, onLink, onInputRequest, onLinkMenu, onSaveFile, find, onSelectText],
+      () => ({ t, pageHost, pageScheme, visited, media, onMedia, onView, onLink, onInputRequest, onLinkMenu, onSaveFile, find, onSelectText }),
+      [t, pageHost, pageScheme, visited, media, onMedia, onView, onLink, onInputRequest, onLinkMenu, onSaveFile, find, onSelectText],
     );
     const gopherPage = lines.length > 0 && lines.every((l) => (l as any).gopher || l.kind === 'notice');
     const renderItem = useCallback(
@@ -410,13 +413,7 @@ function GopherRow({ line, index, ctx }: { line: Line; index: number; ctx: Ctx }
     ? null
     : scheme === 'gopher' || scheme === 'gophers'
       ? gopherIcon(href)
-      : scheme === 'nex'
-        ? { set: 'mci', name: 'file-tree-outline' }
-        : scheme === 'guppy'
-          ? { set: 'mci', name: 'ip-network-outline' }
-        : scheme === 'finger'
-          ? { set: 'mci', name: 'hand-pointing-right' }
-          : { set: 'ion', name: scheme === 'gemini' ? 'arrow-forward' : scheme === 'mailto' || scheme === 'misfin' ? 'mail-outline' : 'globe-outline' };
+      : protocolIcon(scheme);
   const isVisited = isLink && visited.has(visitKey(href));
 
   const content = (
@@ -629,32 +626,16 @@ function LinkLine({
   const gopher = !!line.gopher;
   const leading = !gopher && t.emojiLinkIcons ? splitLeadingEmoji(line.label) : null;
   const label = leading ? leading.rest : line.label;
+  const sameCapsule =
+    (scheme === 'gemini' || scheme === 'spartan' || scheme === 'nex' || scheme === 'guppy') &&
+    scheme === ctx.pageScheme &&
+    host === ctx.pageHost;
   const icon: LinkIcon =
     scheme === 'gopher' || scheme === 'gophers'
       ? gopherIcon(href)
-      : scheme === 'finger'
-        ? { set: 'mci', name: 'hand-pointing-right' } // finger: an actual pointing finger
-        : scheme === 'nex'
-          ? { set: 'mci', name: 'file-tree-outline' }
-          : scheme === 'guppy'
-            ? { set: 'mci', name: 'ip-network-outline' }
-        : {
-            set: 'ion',
-            name:
-              scheme === 'spartan'
-                ? 'shield-outline'
-                : scheme === 'misfin'
-                      ? 'mail-outline'
-                      : scheme === 'titan'
-                ? 'cloud-upload-outline'
-                : scheme === 'gemini'
-                  ? otherCapsule
-                    ? 'planet-outline'
-                    : 'arrow-forward'
-                  : scheme === 'mailto'
-                    ? 'mail-outline'
-                    : 'globe-outline',
-          };
+      : sameCapsule
+        ? { set: 'ion', name: 'arrow-forward' }
+        : protocolIcon(scheme);
   const gopherBody: TextStyle = {
     color: t.fg,
     fontSize: 13 * t.scale,
@@ -730,6 +711,17 @@ function Welcome({ t }: { t: Theme }) {
 type LinkIcon =
   | { set: 'ion'; name: keyof typeof Ionicons.glyphMap }
   | { set: 'mci'; name: keyof typeof MaterialCommunityIcons.glyphMap };
+
+function protocolIcon(scheme: string): LinkIcon {
+  if (scheme === 'finger') return { set: 'mci', name: 'hand-pointing-right' };
+  if (scheme === 'nex') return { set: 'mci', name: 'file-tree-outline' };
+  if (scheme === 'guppy') return { set: 'mci', name: 'ip-network-outline' };
+  if (scheme === 'spartan') return { set: 'ion', name: 'shield-outline' };
+  if (scheme === 'gemini') return { set: 'ion', name: 'planet-outline' };
+  if (scheme === 'misfin' || scheme === 'mailto') return { set: 'ion', name: 'mail-outline' };
+  if (scheme === 'titan') return { set: 'ion', name: 'cloud-upload-outline' };
+  return { set: 'ion', name: 'globe-outline' };
+}
 
 /**
  * Gopher links say what they lead to in their item type (the first path character).
