@@ -15,7 +15,7 @@ import {
   type TextStyle,
   type ViewStyle,
 } from 'react-native';
-import { GestureDetector, usePanGesture } from 'react-native-gesture-handler';
+import { GestureDetector, usePanGesture, type PanGesture } from 'react-native-gesture-handler';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Animated, {
   cancelAnimation,
@@ -44,6 +44,7 @@ type Props = {
   t: Theme;
   pageHost: string;
   pageScheme: string;
+  tabSwipeGesture?: PanGesture;
   visited: Set<string>;
   media: Record<string, MediaState>;
   onMedia: (href: string) => void; // load/preview or put away an image/audio link
@@ -75,6 +76,7 @@ type Ctx = Pick<
   | 't'
   | 'pageHost'
   | 'pageScheme'
+  | 'tabSwipeGesture'
   | 'visited'
   | 'media'
   | 'onMedia'
@@ -95,6 +97,7 @@ export const GemView = memo(
       t,
       pageHost,
       pageScheme,
+      tabSwipeGesture,
       visited,
       media,
       onMedia,
@@ -191,8 +194,8 @@ export const GemView = memo(
     }, [ready]);
 
     const ctx = useMemo<Ctx>(
-      () => ({ t, pageHost, pageScheme, visited, media, onMedia, onView, onLink, onInputRequest, onLinkMenu, onSaveFile, find, onSelectText }),
-      [t, pageHost, pageScheme, visited, media, onMedia, onView, onLink, onInputRequest, onLinkMenu, onSaveFile, find, onSelectText],
+      () => ({ t, pageHost, pageScheme, tabSwipeGesture, visited, media, onMedia, onView, onLink, onInputRequest, onLinkMenu, onSaveFile, find, onSelectText }),
+      [t, pageHost, pageScheme, tabSwipeGesture, visited, media, onMedia, onView, onLink, onInputRequest, onLinkMenu, onSaveFile, find, onSelectText],
     );
     const gopherPage = lines.length > 0 && lines.every((l) => (l as any).gopher || l.kind === 'notice');
     const renderItem = useCallback(
@@ -236,7 +239,7 @@ export const GemView = memo(
               />
             }
           >
-            <PreScroll style={styles.gopherPageScroll} label="Gopher page">
+            <PreScroll style={styles.gopherPageScroll} label="Gopher page" tabSwipeGesture={ctx.tabSwipeGesture}>
               <View style={[styles.gopherPageWrap, { backgroundColor: t.surface, borderColor: t.border }]}>
                 {lines.map((item, index) => (
                   <GopherRow key={index} line={item} index={index} ctx={ctx} />
@@ -312,28 +315,19 @@ export const GemView = memo(
 );
 
 /**
- * Sideways scrolling for wide preformatted text, without getting in the way of the page.
- * A native horizontal scroll view grabs any drag that's even slightly sideways, so long
- * blocks kept stealing vertical scrolls. Here the scroll view only lays the text out
- * (no wrapping); a pan scrolls it, and only once the finger clearly moves sideways
- * (12 dp across before 8 dp down). Blocks that fit don't pan at all, so tab swipes
- * still work over them. Once a block does pan, it takes the drag from the tab swipe.
- */
-/**
- * Sideways scrolling for wide preformatted text, without getting in the way of the page.
- * A native horizontal scroll view grabs any drag that's even slightly sideways, so long
- * blocks kept stealing vertical scrolls. Here the scroll view only lays the text out
- * (no wrapping); a pan scrolls it, and only once the finger clearly moves sideways
- * (12 dp across before 8 dp down). Blocks that fit don't pan at all, so tab swipes
- * still work over them. Once a block does pan, it takes the drag from the tab swipe.
+ * Sideways scrolling for preformatted text. The nested pan blocks the page-level tab
+ * swipe for any drag that starts in this box, even when the text fits. A vertical drag
+ * never activates this pan, so the page's native vertical scroll remains available.
  */
 function PreScroll({
   style,
   label,
+  tabSwipeGesture,
   children,
 }: {
   style: object;
   label?: string;
+  tabSwipeGesture?: PanGesture;
   children: React.ReactNode;
 }) {
   const ref = useAnimatedRef<Animated.ScrollView>();
@@ -351,9 +345,12 @@ function PreScroll({
     (offset) => scrollTo(ref, offset, 0, false),
   );
   const pan = usePanGesture({
-    enabled: wide,
+    // Keep this recognizer active over the whole preformatted box. When it fits,
+    // horizontal drags still belong here rather than accidentally changing tabs.
+    // A wide block owns horizontal drags. The page-level tab swipe waits to see
+    // whether this pan fails (for example, because the user is scrolling vertically).
+    block: tabSwipeGesture,
     activeOffsetX: [-12, 12],
-    failOffsetY: [-8, 8],
     onBegin: () => {
       'worklet';
       cancelAnimation(x); // a touch stops a glide, as native scrolling does
@@ -365,7 +362,7 @@ function PreScroll({
     },
     onDeactivate: (e) => {
       'worklet';
-      x.set(withDecay({ velocity: -e.velocityX, clamp: [0, max.get()] }));
+      if (!e.canceled && wide) x.set(withDecay({ velocity: -e.velocityX, clamp: [0, max.get()] }));
     },
   });
   return (
@@ -514,7 +511,7 @@ const GemLine = memo(function GemLine({ line, index, ctx }: { line: Line; index:
               <EmojiText text={line.alt} monochrome={t.monochromeEmoji} />
             </Text>
           )}
-          <PreScroll style={styles.gopherPageScroll} label={line.alt || undefined}>
+          <PreScroll style={styles.gopherPageScroll} label={line.alt || undefined} tabSwipeGesture={ctx.tabSwipeGesture}>
             <View style={[styles.gopherPageWrap, { backgroundColor: t.surface, borderColor: t.border }]}>
               <Text
                 onLongPress={() => ctx.onSelectText?.(index)}

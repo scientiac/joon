@@ -1551,6 +1551,7 @@ function Browser({ home }: { home: string }) {
   const hasPrev = useSharedValue(0);
   const hasNext = useSharedValue(0);
   const [jump, setJump] = useState<{ info: TabInfo; side: 1 | -1 } | null>(null);
+  const [tabHandoff, setTabHandoff] = useState(false);
   const sliding = useRef(false);
   const tabIndex = tabs.findIndex((tab) => tab.id === activeTab);
   // Past the last tab there's always a new one waiting (unless this tab is itself
@@ -1582,6 +1583,7 @@ function Browser({ home }: { home: string }) {
           'worklet';
           pageX.set(0);
           scheduleOnRN(setJump, null);
+          scheduleOnRN(setTabHandoff, false);
         }),
       ),
     );
@@ -1665,6 +1667,9 @@ function Browser({ home }: { home: string }) {
         else commit();
         return;
       }
+      // Don't let another swipe interrupt this panel while it is moving or handing
+      // off to the tab page underneath it.
+      setTabHandoff(true);
       if (info) setJump({ info, side });
       const go = () => {
         pageX.set(
@@ -1848,9 +1853,9 @@ function Browser({ home }: { home: string }) {
   const heldFirst = useSharedValue(0);
   const pan = usePanGesture({
     // Selection drags aren't tab swipes; in split view the divider owns sideways drags.
-    enabled: !open && !viewer && !menu && selectAt === null && !splitOn,
-    activeOffsetX: [-24, 24], // horizontal intent…
-    failOffsetY: [-14, 14], // …while vertical movement stays page scrolling
+    enabled: !open && !viewer && !menu && selectAt === null && !splitOn && !tabHandoff,
+    activeOffsetX: [-30, 30], // clearly horizontal intent…
+    failOffsetY: [-10, 10], // …diagonal page drags stay with the page
     onBegin: (e) => {
       'worklet';
       fromEdge.set(e.absoluteX < BACK_EDGE || e.absoluteX > screenW - BACK_EDGE ? 1 : 0);
@@ -1869,12 +1874,18 @@ function Browser({ home }: { home: string }) {
     },
     onDeactivate: (e) => {
       'worklet';
+      if (e.canceled) {
+        pageX.set(withSpring(0, { duration: 220, dampingRatio: 1, overshootClamping: true }));
+        return;
+      }
       if (fromEdge.get() || heldFirst.get()) return; // the system back gesture, or text selection
       const landing = pageX.get() + project(e.velocityX);
       const spring = { duration: 320, dampingRatio: 1, velocity: e.velocityX, overshootClamping: true };
       if (landing < -screenW * 0.35 && hasNext.get()) {
+        scheduleOnRN(setTabHandoff, true);
         pageX.set(withSpring(-screenW, spring, (done) => done && scheduleOnRN(switchBy, 1)));
       } else if (landing > screenW * 0.35 && hasPrev.get()) {
+        scheduleOnRN(setTabHandoff, true);
         pageX.set(withSpring(screenW, spring, (done) => done && scheduleOnRN(switchBy, -1)));
       } else {
         pageX.set(withSpring(0, { duration: 320, dampingRatio: 0.8, velocity: e.velocityX }));
@@ -2432,6 +2443,7 @@ function Browser({ home }: { home: string }) {
                     t={pt}
                     pageHost={live ? pageHost : displayUrl(tab?.url ?? '').host}
                     pageScheme={live && page ? parse(page.url).scheme : parse(tab?.url ?? '').scheme}
+                    tabSwipeGesture={live ? pan : undefined}
                     visited={visited}
                     media={live ? media : NO_MEDIA}
                     onMedia={live ? toggleMedia : noop}
