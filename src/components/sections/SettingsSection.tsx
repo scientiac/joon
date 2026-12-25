@@ -8,10 +8,11 @@ import { displayUrl } from '../../url';
 import { supportsDynamicColor, useChangeAppearance, type Theme } from '../../theme';
 import { Segmented, SwitchRow } from '../m3';
 import { SectionHeader } from './SectionHeader';
+import { FireflyIcon } from '../../feed/FireflyIcon';
 import { RETAIN } from '../m3';
 
 /** How Joon looks and where it starts. */
-export function SettingsSection({ t, maxHeight }: { t: Theme; maxHeight: number }) {
+export function SettingsSection({ t, maxHeight, onOpenFeed }: { t: Theme; maxHeight: number; onOpenFeed?: () => void }) {
   const { settings, update } = useSettings();
   const changeAppearance = useChangeAppearance();
   const [home, setHome] = useState(settings.home);
@@ -23,6 +24,24 @@ export function SettingsSection({ t, maxHeight }: { t: Theme; maxHeight: number 
     <View style={{ maxHeight }}>
       <SectionHeader t={t} title="Settings" />
       <ScrollView keyboardShouldPersistTaps="handled" style={styles.shrink} contentContainerStyle={styles.root}>
+        {onOpenFeed && (
+          <View style={styles.group}>
+            <View style={[styles.feedClip, { backgroundColor: t.surface }]}>
+              <Pressable
+                pressRetentionOffset={RETAIN}
+                onPress={onOpenFeed}
+                android_ripple={{ color: t.ripple }}
+                accessibilityRole="button"
+                accessibilityLabel="Open Joonkiri feed"
+                style={styles.feedButton}
+              >
+                <FireflyIcon size={20} color={t.accent} />
+                <Text style={[styles.feedTitle, { color: t.fg }]}>Joonkiri</Text>
+                <Ionicons name="chevron-forward" size={18} color={t.muted} />
+              </Pressable>
+            </View>
+          </View>
+        )}
         <Group t={t} label="Theme">
           <Segmented<ThemePref>
             t={t}
@@ -285,6 +304,9 @@ const styles = StyleSheet.create({
   credit: { paddingHorizontal: 20, paddingTop: 14, paddingBottom: 4 },
   creditText: { fontSize: 11, lineHeight: 16, textAlign: 'center' },
   root: { paddingBottom: 14 },
+  feedClip: { borderRadius: 16, overflow: 'hidden' },
+  feedButton: { flexDirection: 'row', alignItems: 'center', gap: 14, paddingHorizontal: 14, height: 48 },
+  feedTitle: { flex: 1, fontSize: 15, fontWeight: '500' },
   shrink: { flexShrink: 1 }, // lets the list scroll inside the section's maxHeight
   group: { paddingHorizontal: 20, paddingVertical: 6, gap: 8 },
   label: { fontSize: 12, fontWeight: '500', letterSpacing: 0.4 },

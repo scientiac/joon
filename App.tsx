@@ -51,7 +51,7 @@ import { parseMisfinTarget, sendMisfin } from './src/protocols/misfin';
 import { formatScrollMeta, parseScrolltext } from './src/protocols/scroll';
 import { CertChanged, trustCert } from './src/tofu';
 import { fontAssets } from './src/fonts';
-import { addressTarget, fetchGemini, resolveUrl, transport, type GeminiResponse } from './src/gemini';
+import { addressTarget, fetchGemini, normalizeUrl, resolveUrl, transport, type GeminiResponse } from './src/gemini';
 import {
   adoptStream,
   cancelPromotedStream,
@@ -82,6 +82,15 @@ import { dataUri, isDownloadable, mimeFromUrl, sniffMime, textMimeFromUrl } from
 import { ago, getCached, pinCached, putCached } from './src/pageCache';
 import { saveDownload } from './src/downloads';
 import { siteRoot } from './src/siteColors';
+import {
+  addToFeed,
+  hasStaleFeeds,
+  refreshFeeds,
+} from './src/feed/fetcher';
+import { isFeedPage } from './src/feed/parsers';
+import { renderFeedLines } from './src/feed/render';
+import { ensureFeedStoreLoaded, hasFeedSource, removeSource, useFeedVersion } from './src/feed/store';
+import { FEED_URL, isFeedManageUrl, isFeedUrl, parseFeedAddUrl, parseFeedRemoveUrl } from './src/feed/url';
 import { displayUrl, fileName, isInternal, parse, visitKey, WELCOME_URL, withoutQuery } from './src/url';
 import {
   companionGeminiUrl,
@@ -234,6 +243,7 @@ function streamLines(page: Page): Line[] {
 function linesFor(page: Page | null): Line[] {
   if (!page) return [];
   if (isInternal(page.url)) return [{ kind: 'welcome' }];
+  if (isFeedUrl(page.url)) return renderFeedLines(page.url);
   if (page.cached) {
     const { cached, ...rest } = page;
     const note = `${cached.offline ? 'Offline copy' : 'Saved copy'} · ${ago(cached.at)} · pull to refresh`;
@@ -373,6 +383,7 @@ function Browser({ home }: { home: string }) {
   activeTabRef.current = activeTab;
   const nextTabId = useRef(2);
   const bookmarks = useBookmarks();
+  const feedVersion = useFeedVersion();
   // A toast also brings the navigator back if it was tucked away while reading.
   useEffect(() => {
     if (toast) showNavRef.current();
@@ -511,6 +522,7 @@ function Browser({ home }: { home: string }) {
 
   const openTitanRef = useRef<(url: string) => void>(() => {});
   const openMisfinRef = useRef<(url: string) => void>(() => {});
+  const addToFeedRef = useRef<(url: string) => void>(() => {});
   const load = useCallback(
     async (url: string, mode: LoadMode = 'push', instant?: boolean, from?: string[], restoreY?: number) => {
       if (url.toLowerCase().startsWith('misfin:')) {
@@ -522,6 +534,53 @@ function Browser({ home }: { home: string }) {
         return;
       }
       const id = ++reqId.current;
+      if (isFeedUrl(url)) {
+        const addTarget = parseFeedAddUrl(url);
+        if (addTarget !== null) {
+          const normalized = normalizeUrl(addTarget);
+          if (normalized) addToFeedRef.current(normalized);
+          setRefreshing(false);
+          return;
+        }
+        const removeTarget = parseFeedRemoveUrl(url);
+        if (removeTarget) {
+          const removed = await removeSource(removeTarget);
+          setToast({
+            id: Date.now(),
+            url: removeTarget,
+            kind: 'info',
+            icon: 'checkmark-circle-outline',
+            title: removed ? 'Removed from feed' : 'Source not found',
+            retry: false,
+          });
+          setRefreshing(false);
+          return;
+        }
+        loadingUrlRef.current = null;
+        setLoadingUrl(null);
+        setInput(null);
+        setCertRequest(null);
+        await ensureFeedStoreLoaded();
+        const res: GeminiResponse = { url, status: 20, meta: 'text/x-joon-feed', body: '' };
+        show({ id, url, state: 'done', res, restoreY }, mode, instant);
+        if (mode === 'reload') {
+          const { failed } = await refreshFeeds(clientCertFor);
+          if (failed > 0) {
+            setToast({
+              id: Date.now(),
+              url,
+              kind: 'info',
+              title: `${failed} feed${failed === 1 ? '' : 's'} failed to refresh`,
+              detail: 'Open Manage sources for details.',
+              retry: false,
+            });
+          }
+        } else if (hasStaleFeeds()) {
+          void refreshFeeds(clientCertFor, true);
+        }
+        setRefreshing(false);
+        return;
+      }
       if (isInternal(url)) {
         // Built-in pages (the welcome page) render locally: no request.
         loadingUrlRef.current = null;
@@ -906,6 +965,10 @@ function Browser({ home }: { home: string }) {
         openMisfinRef.current(target);
         return;
       }
+      if (isFeedUrl(target)) {
+        collapseThen(() => load(target));
+        return;
+      }
       // Gemini media links render inline via MediaCard -> toggleMedia directly. Links
       // reaching navigate (e.g. Gopher menus, history, bookmarks) open as their own page.
       if (!isBrowsable(target)) return openExternal(target);
@@ -1257,7 +1320,14 @@ function Browser({ home }: { home: string }) {
   }, []);
 
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const lines = useMemo(() => linesFor(page), [page, page?.stream && streamVersion]);
+  const lines = useMemo(() => linesFor(page), [page, page?.stream && streamVersion, feedVersion]);
+  const feedChip = useMemo(() => {
+    if (!page || page.state !== 'done' || page.stream || isInternal(page.url) || isFeedUrl(page.url)) return undefined;
+    if (page.res.status < 20 || page.res.status >= 30) return undefined;
+    if (!isFeedPage(page.url, page.res.meta, page.res.body, page.res.bodyBase64 ?? undefined)) return undefined;
+    return { url: page.url, added: hasFeedSource(page.url) };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [page, feedVersion]);
   useEffect(() => setSelectAt(null), [page?.id]); // a new page ends select mode
   const outgoingLines = useMemo(() => linesFor(outgoing), [outgoing]);
 
@@ -1292,6 +1362,7 @@ function Browser({ home }: { home: string }) {
   }, []);
   const pageTitle = useMemo(() => {
     if (isInternal(pageUrl)) return 'New tab';
+    if (isFeedUrl(pageUrl)) return isFeedManageUrl(pageUrl) ? 'Joonkiri sources' : 'Joonkiri';
     const heading = lines.find((l) => l.kind === 'heading');
     return heading?.kind === 'heading' ? heading.text : displayUrl(pageUrl).host;
   }, [lines, pageUrl]);
@@ -1834,6 +1905,12 @@ function Browser({ home }: { home: string }) {
   /** The page a tab will show, ready before any slide starts (live memory or empty page). */
   const preload = useCallback(async (url: string, inMemory?: Page | null): Promise<Page | undefined> => {
     if (inMemory) return inMemory;
+    if (isFeedUrl(url)) {
+      await ensureFeedStoreLoaded();
+      const found: Page = { id: -1, url, state: 'done', res: { url, status: 20, meta: 'text/x-joon-feed', body: '' } };
+      setNeighbourPages((m) => (m[url] ? m : { ...m, [url]: found }));
+      return found;
+    }
     if (isInternal(url)) {
       const found: Page = { id: -1, url, state: 'done', res: { url, status: 20, meta: 'text/x-joon', body: '' } };
       setNeighbourPages((m) => (m[url] ? m : { ...m, [url]: found }));
@@ -2517,6 +2594,40 @@ function Browser({ home }: { home: string }) {
     setToast(null);
     collapseThen(() => load(toast.url));
   }, [toast, collapseThen, load]);
+  const openFeed = useCallback(() => collapseThen(() => load(FEED_URL, 'push')), [collapseThen, load]);
+  const handleAddToFeed = useCallback(
+    async (targetUrl: string) => {
+      setOpen(false);
+      setSection('none');
+      Keyboard.dismiss();
+      const result = await addToFeed(targetUrl, clientCertFor);
+      if (result.ok) {
+        const onTimeline = pageRef.current?.url === FEED_URL;
+        setToast({
+          id: Date.now(),
+          url: result.source.url,
+          kind: onTimeline ? 'info' : 'offer',
+          icon: 'checkmark-circle-outline',
+          title: result.alreadyAdded ? 'Updated in Joonkiri' : 'Added to Joonkiri',
+          detail: result.source.title,
+          ...(onTimeline ? {} : { action: { label: 'Open Joonkiri', onPress: openFeed } }),
+          retry: false,
+        });
+      } else {
+        setToast({
+          id: Date.now(),
+          url: targetUrl,
+          title: "Couldn't add feed",
+          detail: result.error,
+          full: `${targetUrl}\n${result.error}`,
+          retry: false,
+        });
+      }
+    },
+    [clientCertFor, openFeed],
+  );
+  addToFeedRef.current = handleAddToFeed;
+
   const dismissToast = useCallback(() => setToast(null), []);
   const toggleSection = useCallback((s: Section) => {
     if (s !== 'history') Keyboard.dismiss();
@@ -2608,6 +2719,8 @@ function Browser({ home }: { home: string }) {
                     onInputRequest={live ? openProtocolInput : undefined}
                     onLinkMenu={live ? linkMenu : noop}
                     onSaveFile={live ? saveFile : noop}
+                    onAddToFeed={live ? handleAddToFeed : undefined}
+                    feedChip={live ? feedChip : undefined}
                     onScroll={live ? onScroll : idleScroll}
                     contentStyle={paneContentStyle}
                     refreshing={live && refreshing}
@@ -2818,7 +2931,8 @@ function Browser({ home }: { home: string }) {
         }
         onStop={stopLoading}
         selecting={selectAt !== null}
-        onSelectText={enterSelect}
+        onAddToFeed={() => handleAddToFeed(pageUrl)}
+        onOpenFeed={openFeed}
         bookmarks={bookmarks.items}
         bookmarked={bookmarked}
         onToggleBookmark={toggleBookmark}
@@ -2846,6 +2960,9 @@ function Browser({ home }: { home: string }) {
           onNewTab={isBrowsable(menu.href) ? () => newTab(menu.href, activeTab) : undefined}
           onBookmark={
             isBrowsable(menu.href) || isTitanUrl(menu.href) ? () => bookmarks.toggle(menu.href, menu.label) : undefined
+          }
+          onAddToFeed={
+            isBrowsable(menu.href) || /^https?:/i.test(menu.href) ? () => handleAddToFeed(menu.href) : undefined
           }
           onDownload={isDownloadable(menu.href) ? () => download(menu.href) : undefined}
           onCopy={() => Clipboard.setStringAsync(menu.href)}

@@ -34,6 +34,8 @@ import type { Line } from '../gemtext';
 import { parseInline, type TextFormat } from '../inline';
 import type { Theme } from '../theme';
 import { mediaKindOf } from '../media';
+import { FireflyIcon } from '../feed/FireflyIcon';
+import { isFeedPayload } from '../feed/parsers';
 import { displayUrl, fileName, visitKey } from '../url';
 import { Button, EmojiText, splitLeadingEmoji } from './m3';
 import { AudioPlayerView, FittedImage, MediaCard, VideoPlayerView, type MediaState } from './media';
@@ -56,6 +58,8 @@ type Props = {
   onLinkMenu: (href: string, label: string, at: { x: number; y: number }) => void; // at: where the finger is
   onSelectText?: (lineIndex?: number) => void; // long-press on text: switch to whole-page text selection
   onSaveFile: (line: FileLine) => void;
+  onAddToFeed?: (url: string) => void;
+  feedChip?: { url: string; added: boolean };
   onScroll?: any; // animated scroll handler
   contentStyle?: ViewStyle;
   refreshing: boolean;
@@ -90,6 +94,7 @@ type Ctx = Pick<
   | 'onInputRequest'
   | 'onLinkMenu'
   | 'onSaveFile'
+  | 'onAddToFeed'
   | 'find'
   | 'onSelectText'
 > & {
@@ -114,6 +119,8 @@ export const GemView = memo(
       onInputRequest,
       onLinkMenu,
       onSaveFile,
+      onAddToFeed,
+      feedChip,
       onSelectText,
     } = props;
     const {
@@ -242,8 +249,8 @@ export const GemView = memo(
     }, [onAutoMedia, triggerVisibleMedia]);
 
     const ctx = useMemo<Ctx>(
-      () => ({ t, pageHost, pageScheme, tabSwipeGesture, visited, media, onMedia, onView, onLink, onInputRequest, onLinkMenu, onSaveFile, find, onSelectText, onImageReady }),
-      [t, pageHost, pageScheme, tabSwipeGesture, visited, media, onMedia, onView, onLink, onInputRequest, onLinkMenu, onSaveFile, find, onSelectText, onImageReady],
+      () => ({ t, pageHost, pageScheme, tabSwipeGesture, visited, media, onMedia, onView, onLink, onInputRequest, onLinkMenu, onSaveFile, onAddToFeed, find, onSelectText, onImageReady }),
+      [t, pageHost, pageScheme, tabSwipeGesture, visited, media, onMedia, onView, onLink, onInputRequest, onLinkMenu, onSaveFile, onAddToFeed, find, onSelectText, onImageReady],
     );
     const gopherPage = lines.length > 0 && lines.every((l) => (l as any).gopher || l.kind === 'notice');
     const renderItem = useCallback(
@@ -299,12 +306,31 @@ export const GemView = memo(
       );
     }
 
+    const feedHeader =
+      feedChip && onAddToFeed ? (
+        <View style={styles.feedChipClip}>
+          <Pressable
+            onPress={() => onAddToFeed(feedChip.url)}
+            android_ripple={{ color: t.ripple }}
+            accessibilityRole="button"
+            accessibilityLabel={feedChip.added ? 'Update feed in Joonkiri' : 'Add to feed'}
+            style={[styles.notice, styles.feedChip, { backgroundColor: t.surface }]}
+          >
+            <FireflyIcon size={15} color={t.accent} />
+            <Text style={[styles.feedChipText, { color: t.fg }]}>
+              {feedChip.added ? 'In Joonkiri' : 'Add to feed'}
+            </Text>
+          </Pressable>
+        </View>
+      ) : undefined;
+
     return (
       <Animated.View style={[styles.fill, { opacity: ready || showWhileRestoring ? 1 : 0 }, viewportOcclusionStyle]}>
         <Animated.FlatList
           ref={list as any}
           data={lines}
           extraData={ctx}
+          ListHeaderComponent={feedHeader}
           keyExtractor={(_, i) => String(i)}
           onScroll={onScroll}
           scrollEventThrottle={16}
@@ -526,7 +552,7 @@ const GemLine = memo(function GemLine({ line, index, ctx }: { line: Line; index:
   switch (line.kind) {
     case 'heading': {
       const h = HEADINGS[line.level];
-      return (
+      const headingText = (
         <Text
           onLongPress={() => ctx.onSelectText?.(index)}
           accessibilityRole="header"
@@ -542,6 +568,17 @@ const GemLine = memo(function GemLine({ line, index, ctx }: { line: Line; index:
           {hi(line.text, line.fmt)}
         </Text>
       );
+      if (ctx.pageScheme === 'joon' && line.level === 1 && line.text.startsWith('Joonkiri')) {
+        return (
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+            <View style={{ marginTop: 14 }}>
+              <FireflyIcon size={Math.round(24 * s)} color={t.accent} />
+            </View>
+            {headingText}
+          </View>
+        );
+      }
+      return headingText;
     }
     case 'link':
       return <LinkLine line={line} index={index} ctx={ctx} body={body} />;
@@ -633,10 +670,15 @@ const GemLine = memo(function GemLine({ line, index, ctx }: { line: Line; index:
       );
     case 'video':
       return <VideoPlayerView base64={line.base64} mime={line.mime} style={styles.image} />;
-    case 'file':
+    case 'file': {
+      const isFeed = !!ctx.onAddToFeed && isFeedPayload(line.mime, undefined, line.base64);
       return (
         <View style={[styles.file, { backgroundColor: t.surface }]}>
-          <Ionicons name="document-outline" size={28} color={t.accent} />
+          {isFeed ? (
+            <FireflyIcon size={26} color={t.accent} />
+          ) : (
+            <Ionicons name="document-outline" size={28} color={t.accent} />
+          )}
           <View style={styles.flex}>
             <Text numberOfLines={1} style={[styles.fileName, { color: t.fg }]}>
               {fileName(line.url)}
@@ -645,9 +687,13 @@ const GemLine = memo(function GemLine({ line, index, ctx }: { line: Line; index:
               {line.mime.split(';')[0]} · {formatBytes((line.base64.length * 3) / 4)}
             </Text>
           </View>
+          {isFeed && (
+            <Button t={t} variant="tonal" label="Add to Feed" onPress={() => ctx.onAddToFeed!(line.url)} />
+          )}
           <Button t={t} variant="tonal" label="Save" icon="download-outline" onPress={() => ctx.onSaveFile(line)} />
         </View>
       );
+    }
     default:
       return (
         <Text onLongPress={() => ctx.onSelectText?.(index)} style={body}>
@@ -1076,6 +1122,9 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     marginBottom: 8,
   },
+  feedChipClip: { alignSelf: 'flex-start', borderRadius: 12, overflow: 'hidden', marginBottom: 8 },
+  feedChip: { marginBottom: 0 },
+  feedChipText: { fontSize: 13, fontWeight: '500' },
   audioPage: { borderRadius: 16, padding: 16, gap: 12, marginVertical: 12 },
   listRow: { flexDirection: 'row', gap: 10, paddingLeft: 4 },
   flex: { flex: 1 },

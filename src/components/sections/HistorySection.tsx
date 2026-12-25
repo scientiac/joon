@@ -1,5 +1,5 @@
 import Ionicons from '@expo/vector-icons/Ionicons';
-import { useMemo, useState } from 'react';
+import { useMemo, useState, type ReactNode } from 'react';
 import { FlatList, Pressable, Share, StyleSheet, Text, View } from 'react-native';
 import { addressTarget } from '../../gemini';
 import type { Bookmark } from '../../bookmarks';
@@ -7,6 +7,8 @@ import type { Visit } from '../../history';
 import type { Theme } from '../../theme';
 import { displayUrl, isInternal } from '../../url';
 import { SectionHeader } from './SectionHeader';
+import { FireflyIcon } from '../../feed/FireflyIcon';
+import { isFeedUrl } from '../../feed/url';
 import { EmojiText, RETAIN, SchemeIcon } from '../m3';
 
 export type ReloadInterval = 0 | 15 | 30 | 60 | 300 | 600;
@@ -33,7 +35,7 @@ type Props = {
   onToggleBookmark: () => void;
   onRemoveBookmark: (url: string) => void;
   onFind: () => void;
-  onSelectText: () => void;
+  onAddToFeed: () => void;
   onNewTab: () => void;
   isStream: boolean;
   reloadInterval: ReloadInterval;
@@ -122,7 +124,14 @@ export function HistorySection(props: Props) {
             />
           )}
           <Chip t={t} icon="search-outline" label="Find in page" onPress={props.onFind} />
-          <Chip t={t} icon="text-outline" label="Select text" onPress={props.onSelectText} />
+          {!isInternal(current) && !isFeedUrl(current) && (
+            <Chip
+              t={t}
+              iconNode={<FireflyIcon size={16} color={t.accent} />}
+              label="Add to Feed"
+              onPress={props.onAddToFeed}
+            />
+          )}
           <Chip t={t} icon="add" label="New tab" onPress={props.onNewTab} />
         </View>
       )}
@@ -221,12 +230,14 @@ export function HistorySection(props: Props) {
 function Chip({
   t,
   icon,
+  iconNode,
   label,
   active,
   onPress,
 }: {
   t: Theme;
-  icon: keyof typeof Ionicons.glyphMap;
+  icon?: keyof typeof Ionicons.glyphMap;
+  iconNode?: ReactNode;
   label: string;
   active?: boolean;
   onPress: () => void;
@@ -240,7 +251,7 @@ function Chip({
         accessibilityRole="button"
         style={[styles.chip, active && { backgroundColor: t.accentSoft }]}
       >
-        <Ionicons name={icon} size={16} color={active ? t.onAccentSoft : t.accent} />
+        {iconNode ?? <Ionicons name={icon!} size={16} color={active ? t.onAccentSoft : t.accent} />}
         <Text style={[styles.chipLabel, { color: active ? t.onAccentSoft : t.fg }]}>{label}</Text>
       </Pressable>
     </View>
