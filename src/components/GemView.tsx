@@ -649,6 +649,11 @@ const GemLine = memo(function GemLine({ line, index, ctx }: { line: Line; index:
             marginBottom: 6,
           }}
         >
+          {line.anchor && (
+            <Text style={{ color: t.muted, fontWeight: '400', fontSize: Math.round(h.size * 0.78) * s }}>
+              {line.anchor}{'  '}
+            </Text>
+          )}
           {hi(line.text, line.fmt)}
         </Text>
       );
@@ -735,18 +740,25 @@ const GemLine = memo(function GemLine({ line, index, ctx }: { line: Line; index:
       );
     case 'image':
       return (
-        <FittedImage
-          uri={line.uri}
-          style={styles.image}
-          mutedColor={t.muted}
-          onPress={() => ctx.onView(line.uri)}
-          onLongPress={
-            line.url && line.base64
-              ? (e) => ctx.onLinkMenu(line.url!, fileName(line.url!), { x: e.nativeEvent.pageX, y: e.nativeEvent.pageY })
-              : undefined
-          }
-          onReady={ctx.onImageReady ? () => ctx.onImageReady!(line.uri) : undefined}
-        />
+        <View>
+          <FittedImage
+            uri={line.uri}
+            style={styles.image}
+            mutedColor={t.muted}
+            onPress={() => ctx.onView(line.uri)}
+            onLongPress={
+              line.url && line.base64
+                ? (e) => ctx.onLinkMenu(line.url!, fileName(line.url!), { x: e.nativeEvent.pageX, y: e.nativeEvent.pageY })
+                : undefined
+            }
+            onReady={ctx.onImageReady ? () => ctx.onImageReady!(line.uri) : undefined}
+          />
+          {!!line.alt && (
+            <Text style={[styles.alt, { color: t.muted, marginTop: 4 }]}>
+              <EmojiText text={line.alt} monochrome={t.monochromeEmoji} />
+            </Text>
+          )}
+        </View>
       );
     case 'audio':
       return (
@@ -803,6 +815,16 @@ const GemLine = memo(function GemLine({ line, index, ctx }: { line: Line; index:
       );
     }
     default:
+      if (line.subtitle) {
+        return (
+          <Text
+            onLongPress={() => ctx.onSelectText?.(index)}
+            style={[body, { color: t.muted, fontSize: 17 * s, lineHeight: 24 * s, marginBottom: 4 }]}
+          >
+            {hi(line.text, line.fmt)}
+          </Text>
+        );
+      }
       return (
         <Text onLongPress={() => ctx.onSelectText?.(index)} style={body}>
           {hasAnsi(line.text) ? <Ansi text={line.text} t={t} /> : hi(line.text, line.fmt)}
@@ -932,6 +954,24 @@ function LinkLine({
           </Text>
         </Pressable>
       </View>
+      {!!line.desc && (
+        <Text
+          onLongPress={() => ctx.onSelectText?.(index)}
+          style={[
+            body,
+            {
+              color: t.muted,
+              fontSize: 14 * t.scale,
+              lineHeight: 20 * t.scale,
+              paddingLeft: Math.ceil(20 * t.scale) + 10,
+              paddingBottom: 4,
+              marginTop: -2,
+            },
+          ]}
+        >
+          <Highlight text={line.desc} find={ctx.find} index={index} t={t} />
+        </Text>
+      )}
     </View>
   );
 }

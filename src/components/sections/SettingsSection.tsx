@@ -3,6 +3,7 @@ import Ionicons from '@expo/vector-icons/Ionicons';
 import { Linking, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { chooseDownloadFolder, downloadFolderName } from '../../downloads';
 import { normalizeUrl } from '../../gemini';
+import { defaultScrollLanguages } from '../../protocols/scroll';
 import { useSettings, type TextSize, type ThemePref } from '../../settings';
 import { displayUrl } from '../../url';
 import { supportsDynamicColor, useChangeAppearance, type Theme } from '../../theme';
@@ -16,8 +17,12 @@ export function SettingsSection({ t, maxHeight, onOpenFeed }: { t: Theme; maxHei
   const { settings, update } = useSettings();
   const changeAppearance = useChangeAppearance();
   const [home, setHome] = useState(settings.home);
+  const [scrollLangs, setScrollLangs] = useState(settings.scrollLanguages);
   const commitHome = () => {
     update({ home: normalizeUrl(home) }); // empty = no home: new tabs show the welcome page
+  };
+  const commitScrollLangs = () => {
+    update({ scrollLanguages: scrollLangs.trim() });
   };
 
   return (
@@ -152,6 +157,22 @@ export function SettingsSection({ t, maxHeight, onOpenFeed }: { t: Theme; maxHei
           value={settings.pageSwipes}
           onChange={(pageSwipes) => update({ pageSwipes })}
         />
+
+        <Group t={t} label="Scroll languages">
+          <TextInput
+            disableFullscreenUI
+            style={[styles.field, { color: t.fg, backgroundColor: t.surface }]}
+            value={scrollLangs}
+            onChangeText={setScrollLangs}
+            onEndEditing={commitScrollLangs}
+            onSubmitEditing={commitScrollLangs}
+            autoCapitalize="none"
+            autoCorrect={false}
+            returnKeyType="done"
+            placeholder={defaultScrollLanguages()}
+            placeholderTextColor={t.muted}
+          />
+        </Group>
 
         <Group t={t} label="Downloads">
           <DownloadFolder t={t} />
