@@ -28,6 +28,7 @@ import Animated, {
   withDecay,
   type SharedValue,
 } from 'react-native-reanimated';
+import { scheduleOnRN } from 'react-native-worklets';
 import { hasAnsi, parseAnsi, stripAnsi } from '../ansi';
 import { MONO, MONO_BOLD } from '../fonts';
 import type { Line } from '../gemtext';
@@ -61,6 +62,7 @@ type Props = {
   onAddToFeed?: (url: string) => void;
   feedChip?: { url: string; added: boolean };
   onScroll?: any; // animated scroll handler
+  scrollY?: SharedValue<number>; // live vertical scroll offset, used to guard pull-to-refresh
   contentStyle?: ViewStyle;
   refreshing: boolean;
   onRefresh: () => void;
@@ -79,6 +81,7 @@ type Props = {
 export type Find = { query: string; line: number; occ: number };
 
 const MEDIA_VIEWABILITY = { itemVisiblePercentThreshold: 1, minimumViewTime: 80 };
+const TOP_EPS = 1; // absorb sub-pixel rounding at y = 0 on Android
 
 type Ctx = Pick<
   Props,
@@ -125,6 +128,7 @@ export const GemView = memo(
     } = props;
     const {
       onScroll,
+      scrollY,
       contentStyle,
       refreshing,
       onRefresh,
@@ -161,6 +165,75 @@ export const GemView = memo(
       atEnd.current = end;
       atEndSV.set(end ? 1 : 0);
     };
+    // Guard Android SwipeRefreshLayout: scrolling up to reach y = 0 can trigger a reload
+    // in the same drag (and ReactSwipeRefreshLayout doesn't block child intercepts). Only
+    // enable RefreshControl once a gesture/fling has settled at the top; disable it as
+    // soon as the page scrolls away from y = 0.
+    const startsAtTop = !restoreY || restoreY <= TOP_EPS;
+    const atTopSV = useSharedValue(startsAtTop);
+    const draggingSV = useSharedValue(0);
+    const momentumSV = useSharedValue(0);
+    const [pullEnabled, setPullEnabled] = useState(startsAtTop);
+    const setPullAtTop = useCallback(
+      (next: boolean) => {
+        atTopSV.set(next);
+        setPullEnabled((prev) => (prev === next ? prev : next));
+      },
+      [atTopSV],
+    );
+    const onScrollBeginDrag = useCallback(
+      (e: NativeSyntheticEvent<NativeScrollEvent>) => {
+        draggingSV.set(1);
+        momentumSV.set(0);
+        if (e.nativeEvent.contentOffset.y > TOP_EPS) setPullAtTop(false);
+      },
+      [draggingSV, momentumSV, setPullAtTop],
+    );
+    const onScrollEndDrag = useCallback(
+      (e: NativeSyntheticEvent<NativeScrollEvent>) => {
+        draggingSV.set(0);
+        setPullAtTop(e.nativeEvent.contentOffset.y <= TOP_EPS);
+        if (follow) trackEnd(e);
+      },
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+      [draggingSV, setPullAtTop, follow],
+    );
+    const onMomentumScrollBegin = useCallback(() => {
+      momentumSV.set(1);
+    }, [momentumSV]);
+    const onMomentumScrollEnd = useCallback(
+      (e: NativeSyntheticEvent<NativeScrollEvent>) => {
+        draggingSV.set(0);
+        momentumSV.set(0);
+        setPullAtTop(e.nativeEvent.contentOffset.y <= TOP_EPS);
+        if (follow) trackEnd(e);
+      },
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+      [draggingSV, momentumSV, setPullAtTop, follow],
+    );
+    const onTouchCancel = useCallback(() => {
+      draggingSV.set(0);
+    }, [draggingSV]);
+    useAnimatedReaction(
+      () => (canRefresh && scrollY ? scrollY.get() <= TOP_EPS : null),
+      (nowTop, prevTop) => {
+        if (nowTop === null || nowTop === prevTop) return;
+        if (!nowTop) {
+          if (atTopSV.get()) {
+            atTopSV.set(false);
+            scheduleOnRN(setPullEnabled, false);
+          }
+          return;
+        }
+        // Programmatic scroll-to-top (e.g. the top pill) settles here without drag events.
+        // Mid-drag or mid-fling, wait for onScrollEndDrag / onMomentumScrollEnd instead.
+        if (!draggingSV.get() && !momentumSV.get() && !atTopSV.get()) {
+          atTopSV.set(true);
+          scheduleOnRN(setPullEnabled, true);
+        }
+      },
+      [canRefresh, scrollY],
+    );
     const list = useAnimatedRef<FlatList<Line>>();
     const vScroll = useRef<any>(null);
     const restored = useRef(!restoreY);
@@ -264,6 +337,11 @@ export const GemView = memo(
           <Animated.ScrollView
             ref={vScroll as any}
             onScroll={onScroll}
+            onScrollBeginDrag={onScrollBeginDrag}
+            onScrollEndDrag={onScrollEndDrag}
+            onMomentumScrollBegin={onMomentumScrollBegin}
+            onMomentumScrollEnd={onMomentumScrollEnd}
+            onTouchCancel={onTouchCancel}
             scrollEventThrottle={16}
             contentContainerStyle={[styles.content, contentStyle]}
             onLayout={(e) => {
@@ -287,7 +365,7 @@ export const GemView = memo(
               <RefreshControl
                 refreshing={refreshing}
                 onRefresh={onRefresh}
-                enabled={canRefresh}
+                enabled={canRefresh && (pullEnabled || refreshing)}
                 progressViewOffset={insets.top}
                 colors={[t.accent]}
                 progressBackgroundColor={t.chrome}
@@ -347,8 +425,11 @@ export const GemView = memo(
           // ignored taps until the list laid out again (links that "didn't click"). The list
           // already only keeps windowSize screens of rows mounted.
           // Returning to a page: jump to the saved position as soon as there's room, then reveal.
-          onScrollEndDrag={follow ? trackEnd : undefined}
-          onMomentumScrollEnd={follow ? trackEnd : undefined}
+          onScrollBeginDrag={onScrollBeginDrag}
+          onScrollEndDrag={onScrollEndDrag}
+          onMomentumScrollBegin={onMomentumScrollBegin}
+          onMomentumScrollEnd={onMomentumScrollEnd}
+          onTouchCancel={onTouchCancel}
           onLayout={(e) => {
             const nextH = e.nativeEvent.layout.height;
             const resized = viewH.current > 0 && Math.abs(nextH - viewH.current) > 0.5;
@@ -371,7 +452,7 @@ export const GemView = memo(
             <RefreshControl
               refreshing={refreshing}
               onRefresh={onRefresh}
-              enabled={canRefresh}
+              enabled={canRefresh && (pullEnabled || refreshing)}
               progressViewOffset={insets.top} // clear the status bar fill sitting above the list
               colors={[t.accent]} // the spinning arc: theme accent (Material You / site colours)
               progressBackgroundColor={t.chrome} // its disc: the navigator's surface colour
@@ -428,8 +509,11 @@ function PreScroll({
     // whether this pan fails (for example, because the user is scrolling vertically).
     block: tabSwipeGesture,
     // A slightly wider dead zone keeps small reading gestures from nudging ASCII
-    // art and Gopher/Nex menus sideways. Clear horizontal pans still move freely.
+    // art and Gopher/Nex menus sideways. Matching failOffsetY with the page's tab
+    // swipe ([-10, 10]) lets vertical scrolls fail both recognizers immediately so
+    // sideways drift mid-scroll can never steal vertical scrolling or switch tabs.
     activeOffsetX: [-16, 16],
+    failOffsetY: [-10, 10],
     onBegin: () => {
       'worklet';
       cancelAnimation(x); // a touch stops a glide, as native scrolling does
