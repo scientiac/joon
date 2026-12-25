@@ -139,7 +139,8 @@ type Props = {
   streamOffer?: { label: string; onPress: () => void };
   onStop: () => void; // abandon a slow load
   selecting: boolean; // select-text mode: hides the capsule-home pill
-  onSelectText: () => void;
+  onAddToFeed: () => void;
+  onOpenFeed: () => void;
   bookmarks: Bookmark[];
   bookmarked: boolean;
   onToggleBookmark: () => void;
@@ -239,7 +240,7 @@ export const Navigator = memo(function Navigator(p: Props) {
   // Publish the peel's live top edge (from the bottom of the screen, including the
   // keyboard lift) on the UI thread so streaming pages can end their viewport right
   // above it and keep their latest line unobstructed.
-  const { bottom: navBottom, navTop } = p;
+  const { bottom: navBottom, navTop, atEnd, hidden } = p;
   useAnimatedReaction(
     () => {
       const v = openV.get();
@@ -268,7 +269,7 @@ export const Navigator = memo(function Navigator(p: Props) {
       if (open) return -1;
       if (homeW.get() <= 0) return 0;
       if (hasStream.get()) return 1;
-      return hasSiteHome.get() ? p.atEnd.get() : 0;
+      return hasSiteHome.get() ? atEnd.get() : 0;
     },
     (val, prev) => {
       if (val >= 0 && val !== prev) {
@@ -340,12 +341,12 @@ export const Navigator = memo(function Navigator(p: Props) {
 
   // Whole navigator: tucks away on scroll; rides the keyboard frame by frame.
   const liftStyle = useAnimatedStyle(() => ({
-    transform: [{ translateY: -Math.max(0, keyboard.height.get() + 12 - p.bottom) }],
+    transform: [{ translateY: -Math.max(0, keyboard.height.get() + 12 - navBottom) }],
   }));
   const anchorStyle = useAnimatedStyle(() => {
-    const lift = Math.max(0, keyboard.height.get() + 12 - p.bottom);
-    const tuck = p.hidden.get() * (COLLAPSED + p.bottom);
-    return { opacity: 1 - p.hidden.get(), transform: [{ translateY: tuck - lift }] };
+    const lift = Math.max(0, keyboard.height.get() + 12 - navBottom);
+    const tuck = hidden.get() * (COLLAPSED + navBottom);
+    return { opacity: 1 - hidden.get(), transform: [{ translateY: tuck - lift }] };
   });
 
   // The peel itself: circle → capsule-home pill (at page end) or bar → bar + section.
@@ -625,7 +626,7 @@ export const Navigator = memo(function Navigator(p: Props) {
                     onToggleBookmark={p.onToggleBookmark}
                     onRemoveBookmark={p.onRemoveBookmark}
                     onFind={() => p.onSection('find')}
-                    onSelectText={p.onSelectText}
+                    onAddToFeed={p.onAddToFeed}
                     onNewTab={p.onNewTab}
                     onClear={p.onClearHistory}
                     isStream={p.isStream}
@@ -633,7 +634,7 @@ export const Navigator = memo(function Navigator(p: Props) {
                     onCycleReload={p.onCycleReload}
                   />
                 )}
-                {section === 'settings' && <SettingsSection t={t} maxHeight={maxSection} />}
+                {section === 'settings' && <SettingsSection t={t} maxHeight={maxSection} onOpenFeed={p.onOpenFeed} />}
                 {section === 'tabs' && (
                   <TabsSection
                     t={t}

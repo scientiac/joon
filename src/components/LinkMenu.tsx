@@ -3,11 +3,13 @@ import { Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-na
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Animated, { FadeIn, FadeOut } from 'react-native-reanimated';
 import type { Theme } from '../theme';
+import type { ReactNode } from 'react';
+import { FireflyIcon } from '../feed/FireflyIcon';
 import { EmojiText, RETAIN } from './m3';
 
 export type LinkTarget = { href: string; label: string; at: { x: number; y: number } };
 
-type Action = { icon: keyof typeof Ionicons.glyphMap; label: string; onPress: () => void };
+type Action = { icon?: keyof typeof Ionicons.glyphMap; renderIcon?: () => ReactNode; label: string; onPress: () => void };
 
 /** Long-press menu for a link: floats above the page with a shadow (no dimming). */
 export function LinkMenu({
@@ -16,6 +18,7 @@ export function LinkMenu({
   bookmarked,
   onNewTab,
   onBookmark,
+  onAddToFeed,
   onCopy,
   onShare,
   onClose,
@@ -26,6 +29,7 @@ export function LinkMenu({
   bookmarked: boolean;
   onNewTab?: () => void; // only for gemini:// links
   onBookmark?: () => void;
+  onAddToFeed?: () => void;
   onDownload?: () => void; // images, audio, video and other files
   onCopy: () => void;
   onShare: () => void;
@@ -41,6 +45,9 @@ export function LinkMenu({
             onPress: onBookmark,
           },
         ]
+      : []),
+    ...(onAddToFeed
+      ? [{ renderIcon: () => <FireflyIcon size={20} color={t.accent} />, label: 'Add to Feed', onPress: onAddToFeed }]
       : []),
     ...(onDownload ? [{ icon: 'download-outline' as const, label: 'Download', onPress: onDownload }] : []),
     { icon: 'copy-outline', label: 'Copy link', onPress: onCopy },
@@ -88,7 +95,7 @@ export function LinkMenu({
             accessibilityRole="menuitem"
             style={styles.item}
           >
-            <Ionicons name={a.icon} size={20} color={t.accent} />
+            {a.renderIcon ? a.renderIcon() : <Ionicons name={a.icon!} size={20} color={t.accent} />}
             <Text style={[styles.itemLabel, { color: t.fg }]}>{a.label}</Text>
           </Pressable>
         ))}
