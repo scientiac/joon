@@ -15,6 +15,7 @@ export type Settings = {
   newTabHome: boolean; // new tabs open the home capsule instead of the empty page
   autoLoadMedia: boolean; // load image, audio and video cards automatically as they come into view
   pageSwipes: boolean; // allow page swipes to switch tabs; navigator swipes always work
+  scrollLanguages: string; // comma-separated BCP-47 tags for Scroll (empty = device locale)
   searchEngines: string[]; // gemini:// URLs that take the query after "?"
   searchEngine: string; // the one in use
   engineDefaults: number; // which default search engines this install has been given (see migrate)
@@ -34,6 +35,7 @@ export const DEFAULTS: Settings = {
   newTabHome: false,
   autoLoadMedia: false,
   pageSwipes: true,
+  scrollLanguages: '',
   searchEngines: [KENNEDY, MYSH],
   searchEngine: KENNEDY,
   engineDefaults: 2,

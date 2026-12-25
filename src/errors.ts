@@ -30,6 +30,11 @@ export function describeError(error: unknown, url: string): Problem {
     };
   if (/SSL|TLS|handshake|certificate/i.test(msg)) return { title: `Secure connection to ${host} failed`, retry: true };
   if (/Unsupported scheme/i.test(msg)) return unsupportedProtocol(url);
+  if (/redirect loop/i.test(msg)) return { title: 'Redirect loop', retry: false };
+  if (/another host/i.test(msg))
+    return { title: 'Redirect blocked', detail: msg.replace(/^Dev bridge: /, ''), retry: false };
+  if (/another scheme/i.test(msg))
+    return { title: 'Redirect blocked', detail: msg.replace(/^Dev bridge: /, ''), retry: false };
   if (/redirect/i.test(msg)) return { title: 'Too many redirects', retry: false };
   return { title: `Couldn't load ${host}`, detail: msg.replace(/^Dev bridge: /, ''), retry: true };
 }

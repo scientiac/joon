@@ -11,7 +11,15 @@ export type GeminiResponse = {
   body: string; // decoded text (text/* responses)
   bodyBase64?: string | null; // raw bytes for everything else (images, files)
   streamId?: string | null; // promoted live socket (adopt via streams.ts)
-  scrollMeta?: { author?: string; published?: string; modified?: string; udc?: number };
+  scrollMeta?: {
+    author?: string;
+    published?: string;
+    modified?: string;
+    udc?: number;
+    lang?: string;
+    views?: string;
+    isAbstract?: boolean;
+  };
   redirects?: string[]; // intermediate URLs followed to reach `url`
 };
 

@@ -1,9 +1,9 @@
 import type { TextFormat } from './inline';
 
 export type Line =
-  | { kind: 'text'; text: string; gopher?: boolean; fmt?: TextFormat }
-  | { kind: 'link'; url: string; label: string; href?: string; gopher?: boolean; input?: boolean; meta?: string }
-  | { kind: 'heading'; level: 1 | 2 | 3 | 4 | 5; text: string; fmt?: TextFormat }
+  | { kind: 'text'; text: string; gopher?: boolean; fmt?: TextFormat; subtitle?: boolean }
+  | { kind: 'link'; url: string; label: string; href?: string; gopher?: boolean; input?: boolean; meta?: string; desc?: string }
+  | { kind: 'heading'; level: 1 | 2 | 3 | 4 | 5; text: string; fmt?: TextFormat; anchor?: string }
   | { kind: 'list'; text: string; depth?: number; marker?: string; checked?: boolean; fmt?: TextFormat }
   | { kind: 'quote'; text: string; depth?: number; fmt?: TextFormat }
   | { kind: 'pre'; text: string; alt: string; gopher?: boolean }
@@ -12,7 +12,7 @@ export type Line =
   // Not gemtext: produced by the app for non-text responses.
   | { kind: 'notice'; text: string } // e.g. "Saved copy · 2 h ago"
   | { kind: 'welcome' } // the built-in new-tab page
-  | { kind: 'image'; uri: string; url?: string; mime?: string; base64?: string }
+  | { kind: 'image'; uri: string; url?: string; mime?: string; base64?: string; alt?: string; float?: 'left' | 'right' }
   | { kind: 'audio'; url: string; mime: string; base64: string }
   | { kind: 'video'; url: string; mime: string; base64: string }
   | { kind: 'file'; url: string; mime: string; base64: string };

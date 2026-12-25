@@ -266,49 +266,84 @@ function parseMdRange(src: string, style: Style, out: InlineSpan[]) {
   }
 }
 
+function isScrollWhitespace(ch: string | undefined): boolean {
+  return ch === undefined || ch === '\u200B' || /\s/.test(ch);
+}
+
+function isScrollSymbol(ch: string | undefined): boolean {
+  return !!ch && /[!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~]/.test(ch);
+}
+
 /**
- * Scrolltext inline syntax: *strong*, _emphasis_, `code`, with simple toggle rules
- * (backslashes escape delimiters).
+ * Scrolltext inline syntax: `*strong*`, `_emphasis_`, `` `code` ``.
+ * Per the Scrolltext spec:
+ * - Toggles must touch a non-whitespace character (incl. U+200B) that is not the same toggle.
+ * - A toggle between two punctuation/symbol characters is not a toggle.
+ * - Backslash escapes only `*`, `_`, and `` ` ``.
+ * - Inside inline code, `*` and `_` are literal.
+ * - Unclosed toggles close automatically at the end of the line.
  */
 function parseScrollRange(src: string, out: InlineSpan[]) {
   let bold = false;
   let italic = false;
+  let inCode = false;
   let i = 0;
+
   while (i < src.length) {
     const ch = src[i];
-    if (ch === '\\' && i + 1 < src.length && /[*_`\\]/.test(src[i + 1])) {
-      pushText(out, src[i + 1], { bold, italic });
-      i += 2;
-      continue;
-    }
-    if (ch === '`') {
-      const close = src.indexOf('`', i + 1);
-      if (close > i + 1) {
-        out.push({ kind: 'code', text: src.slice(i + 1, close) });
-        i = close + 1;
+
+    // Inside inline code, only \` and closing ` are special.
+    if (inCode) {
+      if (ch === '\\' && src[i + 1] === '`') {
+        const last = out[out.length - 1];
+        if (last && last.kind === 'code') last.text += '`';
+        else out.push({ kind: 'code', text: '`' });
+        i += 2;
         continue;
       }
-    }
-    if (ch === '*') {
-      // Only treat as toggle if there is a closing `*` ahead (or we're closing one).
-      if (bold || src.indexOf('*', i + 1) > i + 1) {
-        bold = !bold;
-        i++;
-        continue;
-      }
-    }
-    if (ch === '_') {
-      if (italic || src.indexOf('_', i + 1) > i + 1) {
-        // Avoid toggling on intraword underscores like foo_bar_baz when opening.
+      if (ch === '`') {
         const prev = src[i - 1];
         const next = src[i + 1];
-        if (italic || !(isWordChar(prev) && isWordChar(next))) {
-          italic = !italic;
+        const good = (c: string | undefined) => !isScrollWhitespace(c) && c !== '`';
+        const bothSymbols = isScrollSymbol(prev) && isScrollSymbol(next);
+        if (!bothSymbols && (good(prev) || good(next))) {
+          inCode = false;
           i++;
           continue;
         }
       }
+      const last = out[out.length - 1];
+      if (last && last.kind === 'code') last.text += ch;
+      else out.push({ kind: 'code', text: ch });
+      i++;
+      continue;
     }
+
+    if (ch === '\\' && i + 1 < src.length && /[*_`]/.test(src[i + 1])) {
+      pushText(out, src[i + 1], { bold, italic });
+      i += 2;
+      continue;
+    }
+
+    if (ch === '*' || ch === '_' || ch === '`') {
+      const prev = src[i - 1];
+      const next = src[i + 1];
+      const good = (c: string | undefined) => !isScrollWhitespace(c) && c !== ch;
+      const bothSymbols = isScrollSymbol(prev) && isScrollSymbol(next);
+      if (!bothSymbols && (good(prev) || good(next))) {
+        if (ch === '`') {
+          inCode = true;
+          out.push({ kind: 'code', text: '' });
+        } else if (ch === '*') {
+          bold = !bold;
+        } else {
+          italic = !italic;
+        }
+        i++;
+        continue;
+      }
+    }
+
     pushText(out, ch, { bold, italic });
     i++;
   }

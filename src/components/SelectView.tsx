@@ -173,6 +173,7 @@ function toSpans(
             }}
           >
             {prefix}
+            {line.anchor ? `${line.anchor}  ` : ''}
             <EmojiText text={text} monochrome={mono} />
             {'\n'}
           </Text>,

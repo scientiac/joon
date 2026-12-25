@@ -339,11 +339,12 @@ function fetchHttp(url: string, onProgress?: (bytes: number) => void): Promise<G
   });
 }
 
-/** Fetch any supported URL: Gemini (identities, TOFU, redirects), Gopher, Gophers, Finger. */
+/** Fetch any supported URL: Gemini (identities, TOFU, redirects), Gopher, Gophers, Finger, Scroll, etc. */
 export async function fetchAny(
   url: string,
   identityFor?: (url: string) => Promise<ClientCert | null>,
   onProgress?: (bytes: number) => void,
+  options?: { scrollLanguages?: string },
 ): Promise<GeminiResponse> {
   const scheme = parse(url).scheme;
   if (scheme === 'gopher' || scheme === 'gopher+' || scheme === 'gophers') return fetchGopher(url);
@@ -351,7 +352,7 @@ export async function fetchAny(
   if (scheme === 'spartan') return fetchSpartan(url);
   if (scheme === 'nex') return fetchNex(url);
   if (scheme === 'guppy') return fetchGuppy(url);
-  if (scheme === 'scroll') return fetchScroll(url, identityFor);
+  if (scheme === 'scroll') return fetchScroll(url, identityFor, { languages: options?.scrollLanguages });
   if (scheme === 'gemini') return fetchGemini(url, identityFor, onProgress);
   throw new Error(`Unsupported protocol: ${scheme || '(missing)'}`);
 }
@@ -361,8 +362,9 @@ export async function fetchMedia(
   url: string,
   identityFor?: (url: string) => Promise<ClientCert | null>,
   onProgress?: (bytes: number) => void,
+  options?: { scrollLanguages?: string },
 ): Promise<GeminiResponse> {
   const scheme = parse(url).scheme;
   if (scheme === 'http' || scheme === 'https') return fetchHttp(url, onProgress);
-  return fetchAny(url, identityFor, onProgress);
+  return fetchAny(url, identityFor, onProgress, options);
 }

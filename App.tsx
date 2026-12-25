@@ -48,7 +48,8 @@ import { hasAnsi } from './src/ansi';
 import { useBookmarks } from './src/bookmarks';
 import { fetchAny, fetchMedia, GOPHER_MENU, isBrowsable, parseGopherMenu } from './src/protocols';
 import { parseMisfinTarget, sendMisfin } from './src/protocols/misfin';
-import { formatScrollMeta, parseScrolltext } from './src/protocols/scroll';
+import { formatScrollMeta, parseScrollmenu, parseScrolltext } from './src/protocols/scroll';
+import { isScrolldocMime, parseScrolldoc, scrolldocLines } from './src/protocols/scrolldoc';
 import { CertChanged, trustCert } from './src/tofu';
 import { fontAssets } from './src/fonts';
 import { addressTarget, fetchGemini, normalizeUrl, resolveUrl, transport, type GeminiResponse } from './src/gemini';
@@ -92,7 +93,7 @@ import { isFeedPage } from './src/feed/parsers';
 import { renderFeedLines } from './src/feed/render';
 import { ensureFeedStoreLoaded, hasFeedSource, removeSource, useFeedVersion } from './src/feed/store';
 import { FEED_URL, isFeedManageUrl, isFeedUrl, parseFeedAddUrl, parseFeedRemoveUrl } from './src/feed/url';
-import { displayUrl, fileName, isInternal, parse, visitKey, WELCOME_URL, withoutQuery } from './src/url';
+import { displayUrl, fileName, format, isInternal, parse, visitKey, WELCOME_URL, withoutQuery } from './src/url';
 import {
   companionGeminiUrl,
   defaultTitanMime,
@@ -186,8 +187,10 @@ function findText(line: Line, emojiLinkIcons = false): string {
         .join(' ');
     case 'pre':
       return hasAnsi(line.text) ? '' : line.text;
-    case 'link':
-      return emojiLinkIcons ? (splitLeadingEmoji(line.label)?.rest ?? line.label) : line.label;
+    case 'link': {
+      const label = emojiLinkIcons ? (splitLeadingEmoji(line.label)?.rest ?? line.label) : line.label;
+      return line.desc ? `${label} ${line.desc}` : label;
+    }
     default:
       return '';
   }
@@ -255,6 +258,10 @@ function sourceFor(page: Page | null): string | undefined {
   const { meta, body, bodyBase64 } = page.res;
   if (typeof bodyBase64 === 'string') {
     const rawMime = meta.split(';')[0].trim().toLowerCase();
+    if (bodyBase64.length > 0 && isScrolldocMime(rawMime, page.url)) {
+      const parsed = parseScrolldoc(bodyBase64);
+      if (parsed.ok) return parsed.archive.indexScroll;
+    }
     const canDecode =
       !body &&
       (rawMime.startsWith('text/') ||
@@ -331,9 +338,32 @@ function linesFor(page: Page | null): Line[] {
       ? { ...line, href: resolveUrl(line.url, page.url), gopher: true }
       : { kind: 'text', text: line.kind === 'text' ? line.text : line.kind === 'heading' || line.kind === 'list' || line.kind === 'quote' ? line.text : line.kind === 'pre' ? line.text : '', gopher: true });
   }
+  if (hasBase64 && bodyBase64.length > 0 && isScrolldocMime(mime, page.url)) {
+    const parsed = parseScrolldoc(bodyBase64);
+    if (parsed.ok) {
+      const info = formatScrollMeta(page.res.scrollMeta);
+      const docLines = scrolldocLines(parsed.archive, page.url);
+      return info ? [{ kind: 'notice', text: info }, ...docLines] : docLines;
+    }
+    log.info(`scrolldoc fallback to file: ${page.url}: ${parsed.reason}`);
+    return [{ kind: 'file', url: page.url, mime: mime || 'application/scrolldoc+zip', base64: bodyBase64 }];
+  }
+  if (mime.startsWith('text/scrollmenu')) {
+    const info = formatScrollMeta(page.res.scrollMeta);
+    const parsed = parseScrollmenu(resolvedBody).map((l) =>
+      l.kind === 'link' ? { ...l, href: resolveUrl(l.url, page.url) } : l,
+    );
+    return info ? [{ kind: 'notice', text: info }, ...parsed] : parsed;
+  }
   if (mime.startsWith('text/scroll')) {
     const info = formatScrollMeta(page.res.scrollMeta);
-    const parsed = parseScrolltext(resolvedBody).map((l) => (l.kind === 'link' ? { ...l, href: resolveUrl(l.url, page.url) } : l));
+    const parsed = parseScrolltext(resolvedBody).map((l) => {
+      if (l.kind === 'link') return { ...l, href: resolveUrl(l.url, page.url) };
+      if (l.kind === 'image' && !/^[a-z][a-z0-9+.-]*:/i.test(l.uri)) {
+        return { kind: 'text' as const, text: `[Image: ${l.alt || l.uri}]` };
+      }
+      return l;
+    });
     return info ? [{ kind: 'notice', text: info }, ...parsed] : parsed;
   }
   if (mime === 'text/markdown' || mime === 'text/x-markdown') {
@@ -366,6 +396,8 @@ function linesFor(page: Page | null): Line[] {
 function Browser({ home }: { home: string }) {
   const t = useTheme();
   const { settings } = useSettings();
+  const scrollLanguagesRef = useRef(settings.scrollLanguages);
+  scrollLanguagesRef.current = settings.scrollLanguages;
   // New tabs open the empty page (address field ready to type in), or the home
   // capsule with the navigator left closed when "Open home in new tabs" is on.
   const newTabUrl = settings.newTabHome && settings.home ? settings.home : WELCOME_URL;
@@ -686,7 +718,9 @@ function Browser({ home }: { home: string }) {
         }
       };
       try {
-        const res = await fetchAny(url, clientCertFor, (bytes) => (received = bytes));
+        const res = await fetchAny(url, clientCertFor, (bytes) => (received = bytes), {
+          scrollLanguages: scrollLanguagesRef.current,
+        });
         if (id !== reqId.current) {
           if (res.streamId) cancelPromotedStream(res.streamId);
           return;
@@ -773,6 +807,10 @@ function Browser({ home }: { home: string }) {
             ) {
               // The first heading names the page (a regex, rather than parsing the body twice).
               const heading = /^#{1,5}[ \t]*(.+)$/m.exec(res.body)?.[1]?.trim();
+              addVisit(res.url, heading || displayUrl(res.url).host, aliases);
+            } else if (isScrolldocMime(mime, res.url) && typeof res.bodyBase64 === 'string') {
+              const doc = parseScrolldoc(res.bodyBase64);
+              const heading = doc.ok ? /^#{1,5}[ \t]*(.+)$/m.exec(doc.archive.indexScroll)?.[1]?.trim() : undefined;
               addVisit(res.url, heading || displayUrl(res.url).host, aliases);
             } else if (mime === GOPHER_MENU || mime.startsWith('text/')) {
               addVisit(res.url, displayUrl(res.url).host, aliases); // gopher menus, finger replies, plain text
@@ -910,7 +948,9 @@ function Browser({ home }: { home: string }) {
           if (pageRef.current?.id !== targetPageId) return;
           setMedia((m) => (m[url]?.state === 'loading' ? { ...m, [url]: { state: 'loading', bytes } } : m));
         };
-        const res = await fetchMedia(url, clientCertFor, onProgress);
+        const res = await fetchMedia(url, clientCertFor, onProgress, {
+          scrollLanguages: scrollLanguagesRef.current,
+        });
         if (pageRef.current?.id !== targetPageId) return;
         if (auto && res.status === 44) {
           clearLoading();
@@ -1028,6 +1068,26 @@ function Browser({ home }: { home: string }) {
   const navigate = useCallback(
     (href: string) => {
       const target = resolveUrl(href, pageUrl);
+      const targetParts = parse(target);
+      if (targetParts.fragment) {
+        const curNoFrag = format({ ...parse(pageUrl), fragment: null });
+        const targetNoFrag = format({ ...targetParts, fragment: null });
+        if (curNoFrag === targetNoFrag) {
+          const frag = targetParts.fragment.trim().toLowerCase();
+          const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+          const idx = linesRef.current.findIndex(
+            (l) =>
+              l.kind === 'heading' &&
+              (l.anchor?.toLowerCase() === frag ||
+                l.text.trim().toLowerCase() === frag ||
+                slug(l.text) === slug(frag)),
+          );
+          if (idx >= 0) {
+            collapseThen(() => list.current?.scrollToIndex({ index: idx, viewPosition: 0.05, animated: true }));
+            return;
+          }
+        }
+      }
       if (isTitanUrl(target)) {
         openTitanRef.current(target);
         return;
@@ -1151,7 +1211,9 @@ function Browser({ home }: { home: string }) {
         return saveBytes(fileName(href), cur.res.bodyBase64, cur.res.meta || 'application/octet-stream');
       }
       try {
-        const res = await fetchMedia(href, clientCertFor);
+        const res = await fetchMedia(href, clientCertFor, undefined, {
+          scrollLanguages: scrollLanguagesRef.current,
+        });
         if (res.status >= 20 && res.status < 30) {
           const base64 =
             typeof res.bodyBase64 === 'string' ? res.bodyBase64 : utf8ToBase64(res.body).base64;
@@ -2371,7 +2433,9 @@ function Browser({ home }: { home: string }) {
       const pinnedSite = siteRoot(req.url);
       setInputSending(true);
       try {
-        const res = await fetchAny(url, clientCertFor);
+        const res = await fetchAny(url, clientCertFor, undefined, {
+          scrollLanguages: scrollLanguagesRef.current,
+        });
         if (res.status >= 20 && res.status < 30) {
           draftsRef.current.delete(req.url);
           if (targetTabId === activeTabRef.current) {
