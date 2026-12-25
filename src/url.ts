@@ -85,11 +85,13 @@ const DEFAULT_PORT: Record<string, string> = {
   titan: '1965',
   gopher: '70',
   gophers: '70',
+  'gopher+': '70',
   finger: '79',
   spartan: '300',
   nex: '1900',
   guppy: '6775',
   misfin: '1958',
+  scroll: '5699',
 };
 
 /**
@@ -126,7 +128,7 @@ export function displayUrl(url: string): { host: string; path: string } {
   return { host, path: path + (p.query !== null ? `?${p.query}` : '') };
 }
 
-const IMAGE_EXT = /\.(png|jpe?g|gif|webp|bmp)$/i;
+const IMAGE_EXT = /\.(png|jpe?g|gif|webp|bmp|avif|jxl)$/i;
 
 /** Links that look like images get inlined on tap instead of navigated to. */
 export function isImageUrl(url: string): boolean {

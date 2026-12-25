@@ -130,7 +130,7 @@ function exchange({ url, cert, key, payloadBase64 }, tls12Only, timeoutMs = 1500
       }
       chunks.push(c);
       size += c.length;
-      if (size > MAX_BYTES) socket.end();
+      if (size > MAX_BYTES) socket.destroy();
     });
     socket.on('error', (e) => {
       if (promoted) {
@@ -258,7 +258,7 @@ function tlsExchange({ host, port, payload, cert, key }, tls12Only, timeoutMs = 
     socket.on('data', (c) => {
       chunks.push(c);
       size += c.length;
-      if (size > MAX_BYTES) socket.end();
+      if (size > MAX_BYTES) socket.destroy();
     });
     socket.on('error', reject);
     socket.on('close', () => {
@@ -277,7 +277,7 @@ function tcpRequest({ host, port, payload }, timeoutMs = 15000) {
     socket.on('data', (c) => {
       chunks.push(c);
       size += c.length;
-      if (size > MAX_BYTES) socket.end();
+      if (size > MAX_BYTES) socket.destroy();
     });
     socket.on('error', reject);
     socket.on('close', () => {

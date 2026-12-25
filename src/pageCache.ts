@@ -4,7 +4,14 @@ import { Directory, File, Paths } from 'expo-file-system';
 import type { GeminiResponse } from './gemini';
 import { log } from './log';
 
-export type CachedPage = { url: string; status: number; meta: string; body: string; at: number };
+export type CachedPage = {
+  url: string;
+  status: number;
+  meta: string;
+  body: string;
+  scrollMeta?: GeminiResponse['scrollMeta'];
+  at: number;
+};
 
 const MAX_BODY = 512 * 1024; // don't keep huge pages
 const MAX_MEMORY = 50;
@@ -67,7 +74,14 @@ export async function getCached(url: string): Promise<CachedPage | null> {
 
 export function putCached(res: GeminiResponse) {
   if (!cacheable(res)) return;
-  const page: CachedPage = { url: res.url, status: res.status, meta: res.meta, body: res.body, at: Date.now() };
+  const page: CachedPage = {
+    url: res.url,
+    status: res.status,
+    meta: res.meta,
+    body: res.body,
+    ...(res.scrollMeta ? { scrollMeta: res.scrollMeta } : {}),
+    at: Date.now(),
+  };
   remember(page);
   try {
     if (!dir.exists) dir.create({ intermediates: true, idempotent: true });

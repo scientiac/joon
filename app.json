@@ -33,6 +33,9 @@
               "scheme": "gopher"
             },
             {
+              "scheme": "gopher+"
+            },
+            {
               "scheme": "gophers"
             },
             {
@@ -46,6 +49,9 @@
             },
             {
               "scheme": "guppy"
+            },
+            {
+              "scheme": "scroll"
             },
             {
               "scheme": "misfin"

@@ -8,7 +8,7 @@ export function unsupportedProtocol(url: string): Problem {
   const scheme = parse(url).scheme;
   return {
     title: scheme ? `Can't open ${scheme}://` : 'Unsupported protocol',
-    detail: 'Joon supports Gemini, Titan, Gopher, Gophers, Finger, Spartan, Nex, Guppy and Misfin.',
+    detail: 'Joon supports Gemini, Titan, Gopher, Gopher+, Gophers, Finger, Spartan, Nex, Guppy, Scroll and Misfin.',
     retry: false,
   };
 }

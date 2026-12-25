@@ -42,6 +42,7 @@ export function InputSection({
   const sensitive = request.status === 11;
   const effectivePinned = pinned && !sensitive;
   const [text, setText] = useState(sensitive ? '' : draft);
+  const [revealed, setRevealed] = useState(false);
   const inputRef = useRef<ComponentRef<typeof TextInput>>(null);
   const { host, path } = displayUrl(withoutQuery(request.url));
 
@@ -53,6 +54,7 @@ export function InputSection({
   useEffect(() => {
     if (prevUrl.current !== request.url) {
       prevUrl.current = request.url;
+      setRevealed(false);
       if (!effectivePinned) setText(sensitive ? '' : draft);
     }
   }, [request.url, effectivePinned, sensitive, draft]);
@@ -113,11 +115,12 @@ export function InputSection({
           onBlur={() => onFocusChange(false)}
           autoFocus
           multiline={!sensitive} // Android can't mask multi-line fields
-          secureTextEntry={sensitive}
+          secureTextEntry={sensitive && !revealed}
           placeholder={sensitive ? 'Hidden input' : 'Type here'}
           placeholderTextColor={t.muted}
           textAlignVertical="top"
-          autoCapitalize="sentences"
+          autoCapitalize={sensitive ? 'none' : 'sentences'}
+          autoCorrect={!sensitive}
           style={[styles.input, { color: t.fg }]}
           onSubmitEditing={sensitive && canSend ? submit : undefined}
         />
@@ -147,10 +150,32 @@ export function InputSection({
               </Pressable>
             </View>
           ) : (
-            <View />
+            <View
+              style={[
+                styles.pinClip,
+                { borderWidth: 1, borderColor: revealed ? 'transparent' : t.outline },
+                revealed && { backgroundColor: t.accentSoft },
+              ]}
+            >
+              <Pressable
+                pressRetentionOffset={RETAIN}
+                onPress={() => setRevealed((v) => !v)}
+                android_ripple={{ color: t.ripple }}
+                accessibilityRole="button"
+                accessibilityState={{ selected: revealed }}
+                accessibilityLabel={revealed ? 'Hide input' : 'Show input'}
+                style={styles.pin}
+              >
+                <Ionicons
+                  name={revealed ? 'eye-off-outline' : 'eye-outline'}
+                  size={19}
+                  color={revealed ? t.onAccentSoft : t.accent}
+                />
+              </Pressable>
+            </View>
           )}
           <Text numberOfLines={1} style={[styles.counter, { color: remaining < 0 ? t.error : t.muted }]}>
-            {remaining < 100 ? `${remaining} bytes left` : sensitive ? 'Not shown on screen' : ''}
+            {remaining < 100 ? `${remaining} bytes left` : ''}
           </Text>
           <View style={[styles.sendClip, !canSend && styles.disabled]}>
             <Pressable

@@ -120,6 +120,14 @@ export function SettingsSection({ t, maxHeight }: { t: Theme; maxHeight: number 
 
         <SwitchRow
           t={t}
+          label="Auto-load media"
+          detail="Load images, audio and video in view"
+          value={settings.autoLoadMedia}
+          onChange={(autoLoadMedia) => update({ autoLoadMedia })}
+        />
+
+        <SwitchRow
+          t={t}
           label="Swipe page to switch tabs"
           detail="Swipe the navigator to switch tabs anytime"
           value={settings.pageSwipes}
