@@ -656,20 +656,44 @@ const GemLine = memo(function GemLine({ line, index, ctx }: { line: Line; index:
           style={styles.image}
           mutedColor={t.muted}
           onPress={() => ctx.onView(line.uri)}
+          onLongPress={
+            line.url && line.base64
+              ? (e) => ctx.onLinkMenu(line.url!, fileName(line.url!), { x: e.nativeEvent.pageX, y: e.nativeEvent.pageY })
+              : undefined
+          }
           onReady={ctx.onImageReady ? () => ctx.onImageReady!(line.uri) : undefined}
         />
       );
     case 'audio':
       return (
         <View style={[styles.audioPage, { backgroundColor: t.surface }]}>
-          <Text numberOfLines={1} style={[styles.fileName, { color: t.fg }]}>
-            {fileName(line.url)}
-          </Text>
+          <View style={styles.audioHead}>
+            <Text numberOfLines={1} style={[styles.fileName, styles.flex, { color: t.fg }]}>
+              {fileName(line.url)}
+            </Text>
+            <Button
+              t={t}
+              variant="tonal"
+              label="Save"
+              icon="download-outline"
+              onPress={() => ctx.onSaveFile({ kind: 'file', url: line.url, mime: line.mime, base64: line.base64 })}
+            />
+          </View>
           <AudioPlayerView t={t} base64={line.base64} mime={line.mime} />
         </View>
       );
     case 'video':
-      return <VideoPlayerView base64={line.base64} mime={line.mime} style={styles.image} />;
+      return (
+        <VideoPlayerView
+          base64={line.base64}
+          mime={line.mime}
+          mutedColor={t.muted}
+          style={styles.image}
+          onLongPress={(e) =>
+            ctx.onLinkMenu(line.url, fileName(line.url), { x: e.nativeEvent.pageX, y: e.nativeEvent.pageY })
+          }
+        />
+      );
     case 'file': {
       const isFeed = !!ctx.onAddToFeed && isFeedPayload(line.mime, undefined, line.base64);
       return (
@@ -1126,6 +1150,7 @@ const styles = StyleSheet.create({
   feedChip: { marginBottom: 0 },
   feedChipText: { fontSize: 13, fontWeight: '500' },
   audioPage: { borderRadius: 16, padding: 16, gap: 12, marginVertical: 12 },
+  audioHead: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   listRow: { flexDirection: 'row', gap: 10, paddingLeft: 4 },
   flex: { flex: 1 },
   quote: { borderLeftWidth: 3, paddingLeft: 14, marginVertical: 6 },

@@ -23,8 +23,18 @@ async function folder(choose: boolean): Promise<{ dir: Directory; remembered: bo
   return { dir, remembered: false };
 }
 
+const MIME_RE = /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/i;
+
+const safeFileName = (name: string) =>
+  name.replace(/[\\/:*?"<>|\x00-\x1f]/g, '_').trim() || 'download';
+
+const safeMimeType = (mime: string) => {
+  const clean = mime.split(';')[0].trim().toLowerCase();
+  return MIME_RE.test(clean) ? clean : 'application/octet-stream';
+};
+
 const write = async (dir: Directory, name: string, base64: string, mime: string) => {
-  const file = dir.createFile(name, mime.split(';')[0] || 'application/octet-stream');
+  const file = dir.createFile(safeFileName(name), safeMimeType(mime));
   await file.write(base64, { encoding: 'base64' });
   return file;
 };

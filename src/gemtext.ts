@@ -12,7 +12,7 @@ export type Line =
   // Not gemtext: produced by the app for non-text responses.
   | { kind: 'notice'; text: string } // e.g. "Saved copy · 2 h ago"
   | { kind: 'welcome' } // the built-in new-tab page
-  | { kind: 'image'; uri: string }
+  | { kind: 'image'; uri: string; url?: string; mime?: string; base64?: string }
   | { kind: 'audio'; url: string; mime: string; base64: string }
   | { kind: 'video'; url: string; mime: string; base64: string }
   | { kind: 'file'; url: string; mime: string; base64: string };
@@ -43,7 +43,8 @@ export function parseGemtext(src: string, options: { spartanPrompts?: boolean; t
       else out.push({ kind: 'text', text: line });
     } else if (line.startsWith('=>')) {
       const [url, ...rest] = line.slice(2).trim().split(/\s+/);
-      out.push({ kind: 'link', url, label: rest.join(' ') || url });
+      if (url) out.push({ kind: 'link', url, label: rest.join(' ') || url });
+      else out.push({ kind: 'text', text: line });
     } else if (line.startsWith('###')) out.push({ kind: 'heading', level: 3, text: line.slice(3).trim() });
     else if (line.startsWith('##')) out.push({ kind: 'heading', level: 2, text: line.slice(2).trim() });
     else if (line.startsWith('#')) out.push({ kind: 'heading', level: 1, text: line.slice(1).trim() });

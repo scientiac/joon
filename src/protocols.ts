@@ -4,7 +4,7 @@
 import { fetchGemini, TIMEOUT_MS, type ClientCert, type GeminiResponse } from './gemini';
 import type { Line } from './gemtext';
 import { log } from './log';
-import { mimeFromUrl, sniffMime } from './media';
+import { isBinaryBase64, mimeFromUrl, sniffMime } from './media';
 import { verifyCert } from './tofu';
 import { parse } from './url';
 import { fetchSpartan } from './protocols/spartan';
@@ -144,8 +144,14 @@ async function fetchGopher(url: string): Promise<GeminiResponse> {
     const mime = sniffMime(base64, mimeFromUrl(selector) ?? 'video/mp4');
     return { url, status: 20, meta: mime, body: '', bodyBase64: base64 };
   }
-  if (type === '9' || type === '5' || type === '4' || type === '6') {
-    const mime = sniffMime(base64, 'application/octet-stream');
+  if (type === '9' || type === '5' || type === '4' || type === '6' || type === 'd' || type === 'P' || type === 'M') {
+    const extMime = mimeFromUrl(selector);
+    const mime = sniffMime(base64, extMime ?? (type === 'P' ? 'application/pdf' : 'application/octet-stream'));
+    return { url, status: 20, meta: mime, body: '', bodyBase64: base64 };
+  }
+  const extMime = mimeFromUrl(selector);
+  if ((extMime && !extMime.startsWith('text/')) || isBinaryBase64(base64)) {
+    const mime = sniffMime(base64, extMime ?? 'application/octet-stream');
     return { url, status: 20, meta: mime, body: '', bodyBase64: base64 };
   }
   return { url, status: 20, meta: 'text/plain', body: stripTerminator(text) }; // 0, h, and anything else
@@ -189,9 +195,13 @@ export function parseGopherMenu(body: string, baseUrl?: string): Line[] {
       out.push({ kind: 'text', text: display, gopher: true });
       return null;
     }
-    if (type === 'h' && selector.startsWith('URL:')) {
-      out.push({ kind: 'link', url: selector.slice(4), href: selector.slice(4), label: display, gopher: true });
-      return null;
+    if (type === 'h') {
+      const urlSel = /^\/?URL:(.*)$/i.exec(selector);
+      if (urlSel) {
+        const target = urlSel[1].trim();
+        out.push({ kind: 'link', url: target, href: target, label: display, gopher: true });
+        return null;
+      }
     }
     if (!host) {
       out.push({ kind: 'text', text: display, gopher: true });
