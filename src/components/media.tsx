@@ -1,7 +1,15 @@
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { useAudioPlayer, useAudioPlayerStatus, type AudioPlayer } from 'expo-audio';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import {
+  ActivityIndicator,
+  Pressable,
+  StyleSheet,
+  Text,
+  View,
+  useWindowDimensions,
+  type GestureResponderEvent,
+} from 'react-native';
 import {
   GestureDetector,
   usePanGesture,
@@ -91,15 +99,13 @@ export function MediaCard({
       {media?.state === 'loading' && <LinearProgress t={t} style={styles.progress} />}
 
       {media?.state === 'image' && (
-        <Animated.View entering={FadeIn.duration(200)}>
-          <Pressable
-            onPress={() => onView(media.uri)}
-            onLongPress={(e) => onMenu({ x: e.nativeEvent.pageX, y: e.nativeEvent.pageY })}
-            accessibilityLabel="Open image full screen"
-          >
-            <FittedImage uri={media.uri} style={styles.preview} mutedColor={t.muted} />
-          </Pressable>
-        </Animated.View>
+        <FittedImage
+          uri={media.uri}
+          style={styles.preview}
+          mutedColor={t.muted}
+          onPress={() => onView(media.uri)}
+          onLongPress={(e) => onMenu({ x: e.nativeEvent.pageX, y: e.nativeEvent.pageY })}
+        />
       )}
       {media?.state === 'audio' && (
         <Animated.View entering={FadeIn.duration(200)} style={styles.playerWrap}>
@@ -125,14 +131,16 @@ export function MediaCard({
 const KIND_ICON = { image: 'image-outline', audio: 'musical-notes-outline', video: 'film-outline' } as const;
 const KIND_LABEL = { image: 'Image', audio: 'Audio', video: 'Video' } as const;
 
-// Remember aspect ratios by a short key (never retain multi-MB data URIs as Map keys)
-// so remounted images on tab hand-offs start at their real height with no jump.
+// Remember aspect ratios and decode failures by a short key (never retain multi-MB data URIs as Map keys)
+// so remounted images start at their real height (or error state) with no jump.
 const ratioCache = new Map<string, number>();
+const failedCache = new Set<string>();
 const MAX_RATIO_CACHE = 100;
 function ratioKey(uri: string): string {
   return `${uri.length}:${uri.slice(0, 48)}:${uri.slice(-32)}`;
 }
 function rememberRatio(key: string, ratio: number) {
+  failedCache.delete(key);
   ratioCache.delete(key);
   ratioCache.set(key, ratio);
   if (ratioCache.size > MAX_RATIO_CACHE) {
@@ -140,25 +148,41 @@ function rememberRatio(key: string, ratio: number) {
     if (oldest !== undefined) ratioCache.delete(oldest);
   }
 }
+function rememberFailure(key: string) {
+  ratioCache.delete(key);
+  failedCache.delete(key);
+  failedCache.add(key);
+  if (failedCache.size > MAX_RATIO_CACHE) {
+    const oldest = failedCache.values().next().value;
+    if (oldest !== undefined) failedCache.delete(oldest);
+  }
+}
 
 /**
  * An image at full width, keeping its aspect ratio. expo-image, not React Native's
  * Image: it animates GIFs and WebP, and shows images at once (no fade-in).
+ * Keeps zero height until the image decodes so unsupported formats (like JXL)
+ * never expand into a blank box before collapsing to the error row.
  */
 export function FittedImage({
   uri,
   style,
   mutedColor,
   onReady,
+  onPress,
+  onLongPress,
 }: {
   uri: string;
   style?: object;
   mutedColor?: Color;
   onReady?: () => void;
+  onPress?: () => void;
+  onLongPress?: (event: GestureResponderEvent) => void;
 }) {
   const key = useMemo(() => ratioKey(uri), [uri]);
   const [ratio, setRatio] = useState<number | null>(() => ratioCache.get(key) ?? null);
-  const [failed, setFailed] = useState(false);
+  const [failed, setFailed] = useState<boolean>(() => failedCache.has(key));
+  const [displayed, setDisplayed] = useState(false);
   const readyRef = useRef(onReady);
   readyRef.current = onReady;
   const firedFor = useRef<string | null>(null);
@@ -168,15 +192,24 @@ export function FittedImage({
     readyRef.current?.();
   };
   const prevKey = useRef(key);
+  // Reset state when uri changes, and only signal readiness once revealed or failed.
   useEffect(() => {
-    if (prevKey.current === key) return;
-    prevKey.current = key;
-    setRatio(ratioCache.get(key) ?? null);
-    setFailed(false);
-    firedFor.current = null;
-  }, [key]);
+    if (prevKey.current !== key) {
+      prevKey.current = key;
+      const nextFailed = failedCache.has(key);
+      setRatio(ratioCache.get(key) ?? null);
+      setFailed(nextFailed);
+      setDisplayed(false);
+      firedFor.current = null;
+      if (nextFailed) fireReady();
+      return;
+    }
+    if (failed || (displayed && ratio !== null)) fireReady();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [failed, displayed, ratio, key]);
+
   if (failed) {
-    return (
+    const content = (
       <View style={[styles.unsupported, style]}>
         <Ionicons name="image-outline" size={20} color={mutedColor} />
         <Text style={[styles.unsupportedText, mutedColor ? { color: mutedColor } : null]}>
@@ -184,27 +217,41 @@ export function FittedImage({
         </Text>
       </View>
     );
+    return onLongPress ? <Pressable onLongPress={onLongPress}>{content}</Pressable> : content;
   }
-  return (
+  const image = (
     <ExpoImage
       source={{ uri }}
       contentFit="contain"
       transition={0}
       onLoad={(e) => {
         const { width, height } = e.source;
-        if (width && height) {
-          const r = width / height;
-          rememberRatio(key, r);
-          setRatio(r);
-        }
+        const r = width && height ? width / height : 1.5;
+        rememberRatio(key, r);
+        setRatio(r);
       }}
-      onDisplay={fireReady}
+      onDisplay={() => setDisplayed(true)}
       onError={() => {
+        rememberFailure(key);
         setFailed(true);
-        fireReady();
       }}
       style={[{ width: '100%', aspectRatio: ratio ?? 1.5 }, style]}
     />
+  );
+  return (
+    <View collapsable={false} style={ratio === null ? styles.probeWrap : undefined}>
+      {onPress || onLongPress ? (
+        <Pressable
+          onPress={onPress}
+          onLongPress={onLongPress}
+          accessibilityLabel={onPress ? 'Open image full screen' : undefined}
+        >
+          {image}
+        </Pressable>
+      ) : (
+        image
+      )}
+    </View>
   );
 }
 
@@ -584,6 +631,7 @@ const styles = StyleSheet.create({
   roundClip: { borderRadius: 22, overflow: 'hidden' },
   bigRound: { width: 44, height: 44, borderRadius: 22 },
   playNudge: { marginLeft: 2 }, // the play triangle looks off-centre without it
+  probeWrap: { height: 0, overflow: 'hidden' },
   preview: { backgroundColor: 'transparent' },
   playerWrap: { paddingHorizontal: 12, paddingBottom: 12 },
   videoWrap: { paddingHorizontal: 12, paddingBottom: 12 },

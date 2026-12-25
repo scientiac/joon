@@ -614,14 +614,13 @@ const GemLine = memo(function GemLine({ line, index, ctx }: { line: Line; index:
       );
     case 'image':
       return (
-        <Pressable onPress={() => ctx.onView(line.uri)} accessibilityLabel="Open image full screen">
-          <FittedImage
-            uri={line.uri}
-            style={styles.image}
-            mutedColor={t.muted}
-            onReady={ctx.onImageReady ? () => ctx.onImageReady!(line.uri) : undefined}
-          />
-        </Pressable>
+        <FittedImage
+          uri={line.uri}
+          style={styles.image}
+          mutedColor={t.muted}
+          onPress={() => ctx.onView(line.uri)}
+          onReady={ctx.onImageReady ? () => ctx.onImageReady!(line.uri) : undefined}
+        />
       );
     case 'audio':
       return (
