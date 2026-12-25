@@ -1,6 +1,6 @@
 # Joon: design and architecture guide
 
-Joon is a minimal Gemini browser for Android (Gopher and Finger too), built with Expo and React Native. Read this file before changing anything. It records how Joon is supposed to look, feel and be structured, and why. Many rules here exist because breaking them caused a real bug.
+Joon is a minimal Gemini browser for Android (with Titan, Gopher/Gopher+/Gophers, Finger, Spartan, Nex, Guppy, Scroll, Misfin and the Joonkiri feed reader too), built with Expo and React Native. Read this file before changing anything. It records how Joon is supposed to look, feel and be structured, and why. Many rules here exist because breaking them caused a real bug.
 
 Joon was built with AI (Claude, in Claude Code), directed by its author. Keep the code as readable as it is now: comments explain *why*, not *what*.
 
@@ -46,21 +46,32 @@ index.ts                     Entry; holds the native splash until the first page
 app.json / app.config.js     Name, icons, splash (light/dark), plugins; versionCode from CI
 plugins/withReleaseSigning.js  Release signing from CI secrets (prebuild stays untouched)
 metro.config.js              Mounts the Expo Go dev bridge on Metro at /__gemini
-scripts/gemini-bridge.js     Dev bridge (Node): Gemini TLS, client certs, keygen, raw TCP
+scripts/gemini-bridge.js     Dev bridge (Node): Gemini/Titan TLS, client certs, keygen, raw TCP/TLS,
+                             Guppy UDP, streams (including promoted-stream adopt/cancel)
+scripts/disable-foojay-resolver.js  Skips unused Foojay resolver plugin on JDK 17 CI runners
 scripts/setup-signing.sh     Creates the keystore and uploads signing secrets with gh
 scripts/play-upload.sh       Google Play upload (Play Developer API with curl/openssl/jq)
 fastlane/metadata/android/   Store listing: text (synced on each Play upload), icon, feature
                              graphic, screenshots (1200×2400: Play allows at most 2:1)
 PRIVACY.md                   Privacy policy (the Play listing links to it)
-modules/gemini-socket/       Local Expo module (Kotlin): TLS + client certs + TOFU info,
-                             RSA keygen, raw TCP. Used by real builds; absent in Expo Go
+modules/gemini-socket/       Local Expo module (Kotlin): TLS/Titan + client certs + TOFU info,
+                             TLS 1.2 fallback, RSA keygen, raw TCP/TLS, Guppy UDP, streams,
+                             selection handles, ACTION_SEND shared text. Absent in Expo Go
 
 src/gemini.ts                Gemini requests, redirects, transport choice, URL helpers
-src/protocols.ts             fetchAny(): Gemini, Gopher (menus, search, media), Finger
-src/gemtext.ts               text/gemini parser → Line[] (also app-made lines: image, audio,
-                             file, notice, welcome)
-src/url.ts                   RFC 3986 parse/resolve (RN's URL only knows http), display helpers,
-                             WELCOME_URL ('about:welcome', the built-in empty page)
+src/protocols.ts             fetchAny() / fetchMedia(): Gemini, Gopher/+/s (menus, search,
+                             media, binary sniffing), Finger, Spartan, Nex, Guppy, Scroll, HTTP
+src/protocols/               spartan.ts, nex.ts, guppy.ts, scroll.ts, misfin.ts, wire.ts
+src/titan.ts                 Titan URL parsing, payload encoding, upload requests
+src/titanTokens.tsx          Per-site Titan tokens (SecureStore values, AsyncStorage index)
+src/gemtext.ts               text/gemini and CommonMark+GFM parsers → Line[] (also app-made
+                             lines: table, hr, image, audio, video, file, notice, welcome)
+src/inline.ts                Inline parser for Markdown and Scrolltext (shared by GemView,
+                             SelectView and find-in-page)
+src/feed/                    Joonkiri feed reader (joon://feed): store, parsers (Atom/RSS/RDF/
+                             JSON Feed/gemfeed), fetcher, Gemtext/line renderer, url, FireflyIcon
+src/url.ts                   RFC 3986 parse/resolve (RN's URL only knows http), visitKey(),
+                             display helpers, WELCOME_URL ('about:welcome', the empty page)
 src/theme.tsx                Theme roles, Material You, site colours, snapshot crossfade,
                              system bar fills, themeFor(url)
 src/siteColors.ts            Lagrange's per-site hue algorithm → Material tonal palettes
@@ -71,25 +82,28 @@ src/identityFiles.ts         Export/import identities as PEM files
 src/tofu.ts                  Trust-on-first-use server certificate pinning
 src/pageCache.ts             Memory LRU + disk cache of text pages; home is pinned
 src/streams.ts               Live streams (responses that never end, e.g. chat rooms):
-                             store outside React, useStreamVersion(), open/close/drop
+                             store outside React, useStreamVersion(), open/adopt/close/drop
 src/history.ts, bookmarks.ts Persisted lists
-src/ansi.ts                  ANSI SGR colours for preformatted text; pure, testable
+src/ansi.ts                  ANSI SGR colours and styles; pure, testable
 src/downloads.ts             Downloads folder: picked once, remembered (joon.download-dir.v1),
-                             changed in Settings → Downloads
-src/media.ts                 Media kind detection, cache files for audio, data URIs
-src/errors.ts                Human wording for network errors and Gemini 4x/5x
-src/fonts.ts                 JetBrains Mono (regular, bold) for preformatted text
+                             changed in Settings → Downloads; sanitizes names and MIME types
+src/media.ts                 Media kind detection, extension/magic-byte MIME sniffing,
+                             isBinaryBase64(), isDownloadable(), cache files, data URIs
+src/errors.ts                Human wording for network errors, unsupported schemes and 4x/5x
+src/fonts.ts                 JetBrains Mono (regular, bold) and Noto Emoji (monochrome)
 src/log.ts                   Logging; use log.info for handled failures (see §9)
 
-src/components/Navigator.tsx The navigator: circle ⇄ pill ⇄ sections, toast layer
-src/components/GemView.tsx   Page renderer (FlatList of lines), links, find highlights, welcome
-src/components/media.tsx     Image/audio cards, audio player, full-screen image viewer
+src/components/Navigator.tsx The navigator: circle ⇄ pill ⇄ sections, site-home pill, toast layer
+src/components/GemView.tsx   Page renderer (FlatList of lines, boxed Gopher/Nex menus), links,
+                             find highlights, welcome, Joonkiri feed chip
+src/components/media.tsx     Image/audio/video cards, players, full-screen image viewer
 src/components/LinkMenu.tsx  Long-press menu (opens at the finger)
-src/components/SelectView.tsx Select-text mode: the page as one selectable text
-src/components/Toast.tsx     Error toast content (expandable, never auto-dismissed)
-src/components/m3.tsx        Material 3 bits: Button, Segmented, SwitchRow/M3Switch, Card, RETAIN
+src/components/SelectView.tsx Select-text mode: raw protocol source with ANSI escapes rendered
+src/components/Toast.tsx     Toast content (info/offer/error; errors expand in place)
+src/components/m3.tsx        Material 3 bits: Button, Segmented, SwitchRow/M3Switch, Card,
+                             LinearProgress, SchemeIcon, EmojiText, RETAIN
 src/components/sections/     One file per navigator section (History, Settings, Identities,
-                             Tabs, Find, Input, Trust) + SectionHeader
+                             Tabs, Find, Input, Titan, Misfin, Trust) + SectionHeader
 ```
 
 Put new code where its siblings live. A new navigator feature is a new file in `sections/`, not code inside `Navigator.tsx`.
@@ -109,12 +123,12 @@ collapsed            open (row)                          open + section
                                                      └──────────────────────────┘
 ```
 
-- **Collapsed:** a 56 dp circle, bottom right (12 dp margin), compass icon (a spinner while loading). It tucks away when scrolling down and returns when scrolling up, or at the top or bottom of the page, **only while collapsed**.
-- **Open:** the same circle stretches left into a pill. The row is identities · address · settings. The compass turns into the gear in place. The address pill holds the host (medium weight) and path (muted). It also holds forward (only when possible), the tab count, and home (only when not already home).
-- **Sections** grow upward out of the pill. The row moves up and never disappears. The active control is highlighted (secondary container colour). One section at a time: history (tapping the address), settings, identities, tabs, find, input request, certificate warning.
-- **Toasts** for problems Joon can't fix grow out of the circle on their own layer (`Toast.tsx`), so they stay visible when the navigator is tucked away. One line plus optional Retry and ✕. Tapping expands upward to the full, selectable error with Copy, Retry and Dismiss. Every toast fades by itself (`toastDuration`: info `INFO_MS`, errors `ERROR_MS`, offers `OFFER_MS`), but **never while expanded**: folding it starts a fresh wait. Messages are toasts, never `Alert.alert` (a system dialog outside the navigator); only a destructive confirmation, like deleting an identity, may use one. A toast can carry one `action` (the select-mode hint offers "Don't show again", saved as `settings.selectHint`).
+- **Collapsed:** a 56 dp circle, bottom right (12 dp margin), compass icon (a spinner while loading). It tucks away when scrolling down and returns when scrolling up, or at the top or bottom of the page, **only while collapsed**. At the bottom of a page (or when it fits on screen), a small pill beside the circle shows the capsule root (`siteHome`, or scrolls to top when already there; long-press opens the link menu). When a slow load may be a stream, that slot hosts the stream offer pill instead.
+- **Open:** the same circle stretches left into a pill. The row is identities · address · settings. The compass turns into the gear in place. The address pill holds the host (medium weight) and path (muted). It also holds forward (only when possible), the tab count, stop (while loading), and home (only when not already home).
+- **Sections** grow upward out of the pill. The row moves up and never disappears. The active control is highlighted (secondary container colour). One section at a time: history (tapping the address; also holds bookmarks, Find, Add to feed, New tab, and per-site auto-reload), settings (also links to Joonkiri), identities, tabs, find, input request, Titan composer, Misfin composer, certificate warning.
+- **Toasts** for problems Joon can't fix grow out of the circle on their own layer (`Toast.tsx`), so they stay visible when the navigator is tucked away. One line plus optional Retry and ✕. Tapping expands upward to the full, selectable error with Copy, Retry and Dismiss. Every toast fades by itself (`toastDuration`: info `INFO_MS`, errors `ERROR_MS`, offers `OFFER_MS`), but **never while expanded**: folding it starts a fresh wait. Messages are toasts, never `Alert.alert` (a system dialog outside the navigator); only a destructive confirmation, like deleting an identity, may use one. A toast can carry one `action` (e.g. *Open Joonkiri* after subscribing to a feed).
 - **No scrims, no dimming.** The open navigator floats above the page by **shadow/elevation only**. Tapping outside closes it through an invisible catcher.
-- **Back:** closes the link menu, then the image viewer, then the navigator. It goes back a page **only when everything is closed**, never in the same press.
+- **Back:** closes the link menu, then select mode, then the image viewer, then the navigator, then cancels an in-flight load, then goes back a page, then closes a child tab back into its `parentId`, then lands on home before exiting the app. Never more than one step in the same press.
 
 ### Rules that keep it working
 
@@ -125,7 +139,7 @@ collapsed            open (row)                          open + section
 - Scroll views inside a `maxHeight` section need `flexShrink: 1`, or they overflow instead of scrolling.
 - A section's measured height is tagged with its section (`measured` in `Navigator.tsx`) and cleared on close. Animating to a height left over from another section made the tabs list jump when opened from the open row.
 - Page lists don't use `removeClippedSubviews`: on Android, re-attached rows sometimes ignored taps until the next layout.
-- Wide preformatted text scrolls sideways through `PreScroll` (`GemView.tsx`): a pan that only activates on a clearly horizontal drag (12 dp across before 8 dp down) driving a non-scrollable horizontal `ScrollView`. A native horizontal scroll view grabbed slightly diagonal drags and made long pages hard to scroll. Blocks that fit don't pan, so tab swipes work over them.
+- Wide preformatted text and boxed Gopher/Nex menus scroll sideways through `PreScroll` (`GemView.tsx`): a pan that activates at `activeOffsetX: [-16, 16]` and blocks the page-level tab swipe (`block: tabSwipeGesture`) while driving a non-scrollable horizontal `ScrollView` with decay. Vertical drags still fall through to the page's vertical scroll.
 
 ---
 
@@ -137,7 +151,8 @@ Joon's motion is Reanimated 4 on the UI thread. **Read §5 before adding any ani
 - **Collapse before acting.** Anything that changes the page (links, address bar, forward, home, history, answers, retries, tab switches) first closes the navigator and waits for the fold to finish: `collapseThen()` in `App.tsx`. The wait is `COLLAPSE_MS`, plus `PHASE_MS` when a section was open.
 - **Double-buffered page swaps.** A new page is built underneath while the old page stays on top, untouched and at its scroll position. The old one is removed only after the new one reports `onReady` (drawn at its final scroll position, plus two frames). Never mount a page that starts transparent or blank. That was the flashing.
 - **Tabs are a horizontal strip.** The current page sits between the real neighbouring pages (`Neighbour` in `App.tsx`), in their own colours and at their own scroll positions. Neighbours are invisible while the strip is at rest: on rotation the screen widens before `width` updates, and one sat in view for a moment. Rules:
-  - A finger drag moves the strip directly (never from the screen-edge back-gesture zones, `BACK_EDGE`, or after a hold, which is text selection). Release uses velocity projection, completing past about 35 % or on a flick, otherwise springing back. Past the last tab a real new tab waits.
+  - A finger drag moves the strip directly (never from the screen-edge back-gesture zones, `BACK_EDGE`, or after a hold, which is text selection). Release uses velocity projection, completing past about 35 % or on a flick, otherwise springing back. Past the last tab a real new tab waits. `settings.pageSwipes` toggles page-level swipes; swiping the navigator itself (`navigatorPan`) always switches tabs when no section is open.
+  - A navigator swipe that creates the default empty page keeps the URL row open; existing tabs and home-in-new-tabs stay collapsed.
   - Picking from the tab list folds the navigator, then slides.
   - The incoming panel is **pinned** (`jump`) and **keyed by tab** until the hand-off settles. A visible panel must never re-render as a different tab.
   - Incoming pages are **preloaded** before a slide starts. The switch reuses the exact page the panel showed, with no fade (`noFade`).
@@ -170,39 +185,48 @@ Joon's motion is Reanimated 4 on the UI thread. **Read §5 before adding any ani
   - **Site colours** (Lagrange's algorithm in `siteColors.ts`: CRC-32 of the `~user` or host seed, 12 curated hues, alt hue and shift bits), rendered as Material tonal palettes. The port is verified identical to Lagrange's C code; don't "simplify" it. Like Lagrange's *palette seed*, a site's seed can be customised per site root (Identities → Colour seed; `siteSeeds` in `theme.tsx`, stored under `joon.site-seeds.v1`).
 - **PlatformColor values aren't JS colours.** Don't interpolate, alpha-blend or `transition` them. Animate a pre-coloured layer's opacity instead (see `Highlight`, `SwitchVisual`). Colour transitions are allowed only between two hex values (site colours), as the system bar fills do.
 - **System bars are seamless.** Solid strips in the page colour sit behind the status and navigation bars, drawn above the crossfade snapshot. Content never scrolls under the clock. Bar icon style follows the app theme, not the phone's.
-- **Type:** Material 3 scale. Headings 28/22/16 with level 3 in `accent`; body 16/24. Preformatted text uses **JetBrains Mono** (`fonts.ts`) with tight line height for ASCII art, horizontally scrollable, ANSI colours rendered. Respect the user's text-size setting (`t.scale`).
-- **Links:** label in `accent`, medium weight. Icon by kind: same capsule, other capsule (with its host), web, mail; a pointing finger for Finger; for Gopher, a hole (`tunnel-outline`) for menus (gopherholes) and the item's own kind otherwise. Dimmed once visited. Images, audio and video are **cards** with inline preview or player, not links. Images use `expo-image` (animates GIF and WebP); video uses `expo-video` with native controls and full screen. Responses are capped at 32 MB (`MAX_BYTES`, both transports). Downloads go to a folder picked once and remembered (`downloads.ts`; Android's picker is a system screen we can't style, so it shows only the first time); Settings → Downloads changes the folder. The full-screen viewer zooms: pinch around the fingers, drag while zoomed, double-tap to zoom in or out; only ✕ or back closes it (a tap must never close it). The viewer decodes its own copy (`cachePolicy="none"`): a GIF shared with the card underneath only played in one of them. The viewer covers the toast layer, so saving from it confirms on its own button (`quiet` save) instead of a toast. Long-press offers **Download** for images, audio, video and Gopher binaries (`isDownloadable`), saving loaded data directly or fetching first; cards show a `LinearProgress` while loading. Media loaded on a page stays in `mediaCache` (`App.tsx`) when its card is put away, so reopening it (or downloading it) doesn't fetch again; the cache is cleared when the page changes.
-- **Copying text: select mode.** The page renders each line as its own text view (fast, virtualized), and Android can't select across text views. So long-pressing page text (or the navigator's **Select text**) cross-fades to `SelectView`: the whole page as one selectable native text, at the same scroll position, where selection runs across everything (links show only their label, as written). It looks like a mode: the page sits on the `chrome` surface (bars follow), an info toast says so on entry, and the navigator circle shows a checkmark (Done); back also exits. Tab swipes are off while selecting. Don't make page lines `selectable` again: it only ever selects one line.
+- **Type:** Material 3 scale. Headings 28/22/18/16/14 (5 levels for Scrolltext/Markdown) with level 3 in `accent` and level 5 in `muted`; body 16/24. Preformatted text and boxed Gopher/Nex menus use **JetBrains Mono** (`fonts.ts`) with tight line height (`floor(fontSize * 1.31)`) so ASCII/box-drawing art touches with no gap, horizontally scrollable, ANSI SGR colours and styles rendered. Inline formatting for Markdown (CommonMark + GFM tables, tasks, ordered lists, code, links) and Scrolltext lives in `src/inline.ts`. Respect the user's text-size setting (`t.scale`). Two optional emoji settings live in Settings: `monochromeEmoji` (renders emojis with Google's **Noto Emoji**, stripping `U+FE0E`/`U+FE0F` so Android doesn't fall back to colour) and `emojiLinkIcons` (uses a leading emoji in the link icon slot).
+- **Links:** label in `accent`, medium weight. Icon by kind: same capsule, other capsule (with its host), web, mail; a pointing finger for Finger; a hole (`tunnel-outline`) for Gopher menus and the item's own kind otherwise; dedicated icons for Nex, Guppy, Scroll, Spartan, Misfin and Titan. Dimmed once visited (matched canonically via `visitKey()`). Images, audio and video are **cards** with inline preview or player, not links; `settings.autoLoadMedia` auto-loads cards in view (concurrency-limited to avoid rate limits). Images use `expo-image` (animates GIF and WebP); video uses `expo-video` with native controls and full screen; audio uses `expo-audio` (with `status.error` fallback). Responses are capped at 32 MB (`MAX_BYTES`, both transports). Downloads go to a folder picked once and remembered (`downloads.ts`, sanitizing filenames and MIME types; Android's picker is a system screen we can't style, so it shows only the first time); Settings → Downloads changes the folder. The full-screen viewer zooms: pinch around the fingers, drag while zoomed, double-tap to zoom in or out; only ✕ or back closes it (a tap must never close it). The viewer decodes its own copy (`cachePolicy="none"`): a GIF shared with the card underneath only played in one of them. The viewer covers the toast layer, so saving from it confirms on its own button (`quiet` save) instead of a toast. Every browsable link can be downloaded via long-press → **Download** (`isDownloadable`), whether binary, text or 0-byte, and non-renderable responses open as downloadable file cards (never dead `Can't display` text). Direct `image`, `audio` and `video` pages also expose Save / long-press Download. Media loaded on a page stays in `mediaCache` (`App.tsx`) when its card is put away, so reopening it (or downloading it) doesn't fetch again; the cache is cleared when the page changes.
+- **Copying text: select mode.** The page renders each line as its own text view (fast, virtualized), and Android can't select across text views. So long-pressing page text cross-fades to `SelectView`: a single selectable native `TextInput` (keyboard suppressed) showing the **raw protocol source** from any protocol (with ANSI SGR escapes still rendered), falling back to rendered lines only for app-generated or binary pages. In release builds, `GeminiSocket.showSelectionHandles` activates Android's selection handles and floating toolbar on the long-pressed line (Expo Go leaves the page ready for a native long-press). It looks like a mode: the page sits on the `chrome` surface (bars follow), and copying/cutting exits immediately via `expo-clipboard` listener (back also exits). Tab swipes are off while selecting. Don't make page lines `selectable` again: it only ever selects one line.
 - **Landscape is supported** (`orientation: default`). Respect side insets everywhere (camera cutout, the 3-button bar on a side): the page's content padding, the navigator's anchors, and a side bar fill in `theme.tsx`. Pages read in a centred column at most `READ_MAX` (720 dp) wide; the navigator pill is at most `MAX_W` (560 dp). Sections get short in landscape, so every section must scroll as a whole: History's Go row, chips and list tabs are its `FlatList`'s header; Settings, Identities and Tabs scroll below their header; Input and Trust are scroll views. Find is one row. Every `TextInput` sets `disableFullscreenUI`: in landscape Android otherwise replaces the whole app with a full-screen text box while typing, hiding history and matches.
 - **Shape:** circles and pills for navigator controls (radius = half height), 16–24 dp radii for cards and menus, 12 dp for small surfaces.
 - **The empty page** (`about:welcome`): the moon, "Joon", "Explore the smolweb." It always opens with the navigator row expanded and nothing focused.
-- **Branding:** the moon icon (`assets/`, sources in `assets/source/`), adapted from **Twemoji** (CC BY 4.0). Its attribution must stay in three places: `NOTICE.md`, the README's Credits, and the credit line at the bottom of Settings. Any new third-party asset gets an entry in `NOTICE.md` too. Splash backgrounds are `#999999` (light) and `#1a1a1a` (dark), the exact colours baked into the splash images. The splash holds until the first page is drawn, then cross-fades.
+- **Branding:** the moon icon (`assets/`, sources in `assets/source/`), adapted from **Twemoji** (CC BY 4.0). Its attribution must stay in three places: `NOTICE.md`, the README's Credits, and the credit line at the bottom of Settings. Any new third-party asset gets an entry in `NOTICE.md` too. Splash backgrounds are `#b8c5cd` (light) and `#1a1a1a` (dark), matching `app.json`. The splash holds until the first page is drawn, then cross-fades.
 
 ---
 
 ## 7. Data flow
 
 - **Pages:** `load(url, mode)` → `fetchAny()` → the response becomes a `Page`, then `show()`. Modes: `push` (new history entry, clears forward), `reload` (keeps scroll), `back` (no stack changes).
-- **Requests never replace the page.** A capsule's input request (10/11) opens the Input section; a certificate request (60–62) opens Identities; a changed server certificate opens Trust. Failures on top of a page become toasts. Only a failed *first* page shows an error page.
-- **Streams.** Some responses never end (gemini://chat.mozz.us/stream). A Gemini load still running after `STREAM_OFFER_MS` (natively, only once bytes have arrived) gets an `offer` toast (kind `'offer'`: like info, with a longer wait): *Open live in new tab*. A stream page (`Page.stream`) renders whatever has arrived so far (plain text as wrapped lines, under a status notice) and follows the newest line while you're at the bottom (`GemView` `follow`). It stays connected while its page is showing in **any** tab, so you can post from another tab and switch back. Left in back/forward it disconnects (text kept). Once nothing refers to it, it's dropped. Pull to refresh reconnects in place. A timed-out request that was offered as a stream shows no error.
-- **Links from other apps.** `gemini://`, `gopher://` and `finger://` links open Joon (`android.intentFilters` in `app.json`). A cold start opens the link in a new tab beside the restored session; a running app opens it with `newTab`.
+- **Requests never replace the page.** A capsule's input request (10/11) opens the Input section; a certificate request (60–62) opens Identities; a changed server certificate opens Trust; `titan://` (or a redirect to one) opens Titan; `misfin:` opens Misfin. Failures on top of a page become toasts. Only a failed *first* page shows an error page.
+- **Pinned input & auto-reload.** Non-sensitive inputs (status 10) can be pinned to a site root across tab switches and reloads (e.g. for chat rooms), with drafts kept per URL in memory (status 11 drafts are never kept). Per-site auto-reload intervals (`joon.auto-reload.v1`) pause in the background and on streams, skip re-rendering when the response is unchanged, and defer while Input is focused or has a draft.
+- **Streams.** Some responses never end (gemini://chat.mozz.us/stream). If a 2x `text/*` Gemini response stays open past the idle timeout after sending its header, the transport keeps the socket open and hands back a `streamId` so JS adopts the exact connection with no reconnect or lost bytes (`adoptStream` / `resumeStream` / `/__gemini/adopt`). A load still running after `STREAM_OFFER_MS` (natively, only once bytes have arrived) also offers *Open live in new tab* (or *Open live beside* in split) in the pill beside the compass. A stream page (`Page.stream`) renders whatever has arrived so far (Gemtext or wrapped plain text, under a status notice) and ends its viewport above the open navigator/keyboard (`navTopSV`), following the newest line while you're at the bottom (`GemView` `follow`). It stays connected while its page is showing in **any** tab, so you can post from another tab and switch back. Left in back/forward it disconnects (text kept). Once nothing refers to it, it's dropped. Pull to refresh reconnects in place. A timed-out request that was offered as a stream shows no error.
+- **Joonkiri feed reader.** Built-in timeline at `joon://feed` (sources at `joon://feed/manage`, actions via `joon://feed/add` and `joon://feed/remove`). Parses Atom, RSS, RDF, JSON Feed and gemfeeds (`src/feed/parsers.ts`), caches entries for 1 hour (`FEED_STALE_MS`), and shows an *Add to feed* chip on feed pages (non-`.gmi`/`.gemini`). State lives outside React in `src/feed/store.ts` (`useFeedVersion()`, persisted under `joon.feed.sources.v1` / `joon.feed.cache.v1`).
+- **Links and shared text from other apps.** `gemini`, `titan`, `gopher`, `gopher+`, `gophers`, `finger`, `spartan`, `nex`, `guppy`, `scroll` and `misfin` links open Joon (`android.intentFilters` in `app.json`), plus `ACTION_SEND` (`text/plain`) from Android's share sheet (pulled once on cold start via `getInitialSharedText`, streamed while running via `onSharedText`). A cold start opens the link in a new tab beside the restored session; a running app opens it with `newTab`.
 - **Back/forward entries** keep the whole page in memory (instant, with scroll restore). Restored sessions keep URL plus scroll, and come back from the page cache.
 - **Tabs:** each keeps its page, back/forward and scroll. The session (all tabs, their history and scroll) is saved on change and when the app goes to the background, and restores from cache with no network wait.
 - **Cache:** text pages up to 512 KB, 50 in memory plus disk. The home capsule is pinned, shown instantly, then quietly revalidated in place.
-- **Settings, history, bookmarks, identities and known hosts** each persist under their own AsyncStorage key. Private keys live in `expo-secure-store` only.
+- **Settings, history, bookmarks, identities, known hosts, auto-reload, site seeds, feed sources/cache and the Titan token index** each persist under their own AsyncStorage key. Private keys and Titan token values live in `expo-secure-store` only.
 
 ---
 
 ## 8. Protocols, transports and security
 
 - **Two transports, always both working:**
-  - **Release builds:** `modules/gemini-socket` (Kotlin), covering TLS, client certificates, the certificate fingerprint for TOFU, a TLS 1.2 fallback for broken TLS 1.3 servers, RSA keygen, raw TCP and streams (`stream`/`cancelStream`, `onStream` events). Expo runs every `AsyncFunction` on **one shared thread**, so all network work goes to the module's own thread pool (`background()`): never block in an `AsyncFunction` body, or one slow capsule stalls every request.
-  - **Expo Go:** the Metro bridge (`scripts/gemini-bridge.js`), with the same features over HTTP to Metro. Metro must be restarted after editing the bridge.
-- **Responses:** text bodies are decoded natively (honouring `charset=`). Anything else arrives as base64 (`bodyBase64`).
+  - **Release builds:** `modules/gemini-socket` (Kotlin), covering Gemini/Titan TLS, client certificates, the certificate fingerprint for TOFU, a TLS 1.2 fallback for broken TLS 1.3 servers, RSA keygen, raw TCP and TLS TCP (`tcp`, `tcpTls`), Guppy UDP (`guppy`), streams (`stream`/`resumeStream`/`cancelStream`, `onStream` events), native selection handles (`showSelectionHandles`), and shared-text intents (`getInitialSharedText`, `onSharedText`). Expo runs every `AsyncFunction` on **one shared thread**, so all network work goes to the module's own thread pool (`background()`): never block in an `AsyncFunction` body, or one slow capsule stalls every request.
+  - **Expo Go:** the Metro bridge (`scripts/gemini-bridge.js`), with the same network features over HTTP to Metro (`/__gemini`, `/__gemini/titan`, `/__gemini/keygen`, `/__gemini/tcp`, `/__gemini/tls`, `/__gemini/guppy`, `/__gemini/stream`, `/__gemini/adopt`, `/__gemini/cancel`). Metro must be restarted after editing the bridge.
+- **Responses:** text bodies are decoded natively (honouring `charset=`). Anything else arrives as base64 (`bodyBase64`). `linesFor()` sniffs generic/empty MIME types and decodes mislabelled `application/octet-stream` text files before rendering binary responses as downloadable file cards.
 - **Progress:** the native module emits `onProgress` (`{ id, bytes }`, at most every 100 ms) for requests given a progress id (`fetchAny(url, identityFor, onProgress)`). Gemini has no Content-Length, so it's bytes received, never a percentage: show an indeterminate `LinearProgress` (m3.tsx) plus the byte count. The Expo Go bridge reports no progress (bar only).
-- **Gemini:** redirects (max 5), the 1024-byte URL limit for input, every status handled. Requests go out through `requestUrl()`: no fragment, no userinfo (servers refuse those with 59; `page#section` links are common).
-- **Gopher:** RFC 4266 URLs. Type 7 without a query becomes an input request. Menus render as pages with info lines in monospace. Image and sound item types get media cards. **Finger:** `finger://host/user` or `finger://user@host`.
-- **TOFU** (`tofu.ts`): the first certificate seen is pinned per host:port. A change before expiry shows the Trust section; a change after expiry is accepted silently.
+- **Gemini & Titan:** redirects (max 5), the 1024-byte URL limit for input, every status handled. Requests go out through `requestUrl()`: no fragment, no userinfo (servers refuse those with 59; `page#section` links are common). Titan uploads text or files with optional MIME and token (a `;edit` link only pre-fills text from the companion `gemini://` URL; the upload goes to the plain URL).
+- **Other protocols:**
+  - **Gopher / Gopher+ / Gophers:** RFC 4266 URLs (default port 70), Gopher+ framing and `+INFO`/`+VIEWS`/`+ABSTRACT`/`+ADMIN` blocks, Gophers over TLS with TOFU. Type 7 without a query becomes an input request; `h` links handle `URL:`/`/URL:`; `g`/`I`/`p`/`s`/`;` get media cards; `4`/`5`/`6`/`9`/`d`/`P`/`M` (and sniffed binary payloads on other types) open as downloadable files.
+  - **Finger:** `finger://host/user` or `finger://user@host` (port 79).
+  - **Spartan:** port 300, plaintext TCP, `=:` prompts map to input requests.
+  - **Nex:** port 1900, plaintext TCP, directory listings (`application/x-nex-directory`) and binary/MIME detection for files.
+  - **Guppy:** port 6775, UDP with numbered packet ACKs.
+  - **Scroll:** port 5699, TLS + TOFU + optional client certs, BCP-47 language negotiation, UDC/author/date metadata, Scrolltext parser.
+  - **Misfin:** port 1958, TLS messaging with client certificates and optional copy-to-self.
+- **TOFU** (`tofu.ts`): the first certificate seen is pinned per host (port included for non-default Gemini ports, and always included for Gophers and Scroll so hosts never collide across protocols). A change before expiry shows the Trust section; a change after expiry is accepted silently.
 - **Identities:** RSA-2048, generated natively. The certificate is built in JS. Scopes are URL prefixes (the capsule root, or a `~user` area), and the longest match wins.
 
 ---
@@ -222,4 +246,4 @@ Joon's motion is Reanimated 4 on the UI thread. **Read §5 before adding any ani
 - **versionCode** is the workflow run number (`app.config.js`). The key alias isn't secret; it's set in the workflow.
 - **Google Play.** A commit message containing `[play]` makes that push build an app bundle (all ABIs) and upload it with `scripts/play-upload.sh`, version bump or not (versionCode is the run number, so it's always new). Also "Run workflow" → *Upload to Google Play*. Needs the `PLAY_SERVICE_ACCOUNT_JSON` secret; repository variables `PLAY_TRACK` (default `internal`) and `PLAY_STATUS` (default `completed`; `draft` while the app is still a draft in Play Console) pick where it goes. Release notes are the commit message minus `[play]` and trailers (500 characters max). The release keystore is Play's **upload key** (Play App Signing holds the app key).
 - **Permissions stay minimal** (Play reviews them): internet, audio settings, vibrate. `android.blockedPermissions` and the `expo-audio` plugin options strip what libraries add by default (microphone, foreground media service, draw over apps, legacy storage). Check the merged manifest after adding a library.
-- Keep actions on Node 24 versions, and prefer the preinstalled `gh` CLI over JavaScript actions.
+- Keep actions on Node 24 versions, and prefer the preinstalled `gh` CLI over JavaScript actions. On JDK 17 runners, `scripts/disable-foojay-resolver.js` strips the unused Foojay toolchain plugin from `@react-native/gradle-plugin`.
