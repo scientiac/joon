@@ -139,7 +139,7 @@ collapsed            open (row)                          open + section
 - Scroll views inside a `maxHeight` section need `flexShrink: 1`, or they overflow instead of scrolling.
 - A section's measured height is tagged with its section (`measured` in `Navigator.tsx`) and cleared on close. Animating to a height left over from another section made the tabs list jump when opened from the open row.
 - Page lists don't use `removeClippedSubviews`: on Android, re-attached rows sometimes ignored taps until the next layout.
-- Wide preformatted text and boxed Gopher/Nex menus scroll sideways through `PreScroll` (`GemView.tsx`): a pan that activates at `activeOffsetX: [-16, 16]` and blocks the page-level tab swipe (`block: tabSwipeGesture`) while driving a non-scrollable horizontal `ScrollView` with decay. Vertical drags still fall through to the page's vertical scroll.
+- Wide preformatted text and boxed Gopher/Nex menus scroll sideways through `PreScroll` (`GemView.tsx`): a pan with `activeOffsetX: [-16, 16]` and `failOffsetY: [-10, 10]` (matching the page-level tab swipe) that blocks `tabSwipeGesture` (`block: tabSwipeGesture`) while driving a non-scrollable horizontal `ScrollView` with decay. Vertical drags fail both recognizers immediately so native vertical scrolling stays frictionless and sideways drift mid-scroll never steals it.
 
 ---
 

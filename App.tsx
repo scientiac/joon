@@ -2822,6 +2822,7 @@ function Browser({ home }: { home: string }) {
                     onAddToFeed={live ? handleAddToFeed : undefined}
                     feedChip={live ? feedChip : undefined}
                     onScroll={live ? onScroll : idleScroll}
+                    scrollY={live ? lastY : undefined}
                     contentStyle={paneContentStyle}
                     refreshing={live && refreshing}
                     onRefresh={live ? reload : noop}
