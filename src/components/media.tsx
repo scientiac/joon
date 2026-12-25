@@ -109,7 +109,13 @@ export function MediaCard({
       )}
       {media?.state === 'audio' && (
         <Animated.View entering={FadeIn.duration(200)} style={styles.playerWrap}>
-          <AudioPlayerView t={t} base64={media.base64} mime={media.mime} autoPlay={media.autoPlay} />
+          <AudioPlayerView
+            t={t}
+            base64={media.base64}
+            mime={media.mime}
+            autoPlay={media.autoPlay}
+            onLongPress={(e) => onMenu({ x: e.nativeEvent.pageX, y: e.nativeEvent.pageY })}
+          />
         </Animated.View>
       )}
       {media?.state === 'video' && (
@@ -120,6 +126,7 @@ export function MediaCard({
             autoPlay={media.autoPlay}
             mutedColor={t.muted}
             style={styles.video}
+            onLongPress={(e) => onMenu({ x: e.nativeEvent.pageX, y: e.nativeEvent.pageY })}
           />
         </Animated.View>
       )}
@@ -262,12 +269,14 @@ export function VideoPlayerView({
   autoPlay,
   mutedColor,
   style,
+  onLongPress,
 }: {
   base64: string;
   mime: string;
   autoPlay?: boolean;
   mutedColor?: Color;
   style?: object;
+  onLongPress?: (event: GestureResponderEvent) => void;
 }) {
   const uri = useMemo(() => cacheFile(base64, mime), [base64, mime]);
   const [ratio, setRatio] = useState(16 / 9);
@@ -289,7 +298,7 @@ export function VideoPlayerView({
     };
   }, [player]);
   if (failed) {
-    return (
+    const content = (
       <View style={[styles.unsupported, style]}>
         <Ionicons name="film-outline" size={20} color={mutedColor} />
         <Text style={[styles.unsupportedText, mutedColor ? { color: mutedColor } : null]}>
@@ -297,6 +306,7 @@ export function VideoPlayerView({
         </Text>
       </View>
     );
+    return onLongPress ? <Pressable onLongPress={onLongPress}>{content}</Pressable> : content;
   }
   return (
     <VideoView
@@ -324,11 +334,13 @@ export function AudioPlayerView({
   base64,
   mime,
   autoPlay,
+  onLongPress,
 }: {
   t: Theme;
   base64: string;
   mime: string;
   autoPlay?: boolean;
+  onLongPress?: (event: GestureResponderEvent) => void;
 }) {
   const uri = useMemo(() => cacheFile(base64, mime), [base64, mime]);
   const player = useAudioPlayer({ uri }, { updateInterval: 250 });
@@ -359,6 +371,18 @@ export function AudioPlayerView({
     },
     [player],
   );
+
+  if (status.error) {
+    const content = (
+      <View style={styles.unsupported}>
+        <Ionicons name="musical-notes-outline" size={20} color={t.muted} />
+        <Text style={[styles.unsupportedText, { color: t.muted }]}>
+          Can&apos;t play this audio · long-press to download
+        </Text>
+      </View>
+    );
+    return onLongPress ? <Pressable onLongPress={onLongPress}>{content}</Pressable> : content;
+  }
 
   const progress = status.duration > 0 ? Math.min(1, status.currentTime / status.duration) : 0;
 

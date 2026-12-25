@@ -10,23 +10,27 @@ import { useBarOverride, type Theme } from '../theme';
 import { EmojiText, emojiTextLength } from './m3';
 
 /**
- * Select-text mode: the whole page as ONE selectable native text input (keyboard
- * suppressed), so Android's selection can run across paragraphs, headings, lists,
- * links and preformatted text, pre-selects the long-pressed line, and exits cleanly
- * as soon as the user copies or cuts.
+ * Select-text mode: the page's raw source (from any protocol, with ANSI escapes
+ * rendered) inside ONE selectable native text input (keyboard suppressed), so
+ * Android's selection can run freely across the whole document, pre-selects the
+ * long-pressed line, and exits cleanly as soon as the user copies or cuts.
  */
 export function SelectView({
   lines,
+  source,
   t,
   initialY,
   initialLine,
+  initialText,
   contentStyle,
   onDone,
 }: {
   lines: Line[];
+  source?: string; // raw protocol source; when omitted, falls back to rendered `lines`
   t: Theme;
   initialY: number;
   initialLine?: number;
+  initialText?: string;
   contentStyle: ViewStyle;
   onDone: () => void;
 }) {
@@ -37,7 +41,13 @@ export function SelectView({
   const placed = useRef(false);
   const selected = useRef(false);
   const appliedFocus = useRef(false);
-  const { spans, range } = useMemo(() => toSpans(lines, t, initialLine), [lines, t, initialLine]);
+  const isRaw = source !== undefined;
+  const { spans, range } = useMemo(
+    () => (isRaw ? rawToSpans(source, t, initialText) : toSpans(lines, t, initialLine)),
+    [isRaw, source, lines, t, initialLine, initialText],
+  );
+  const fontSize = (isRaw ? 14 : 16) * t.scale;
+  const lineHeight = isRaw ? Math.floor(fontSize * 1.31) : 24 * t.scale;
 
   // Any copy or cut puts new data on the clipboard: return straight to rendered mode.
   useEffect(() => {
@@ -110,7 +120,11 @@ export function SelectView({
           appliedFocus.current = true;
           GeminiSocket.showSelectionHandles(tag, range.start, range.end);
         }}
-        style={[styles.input, { color: t.fg, fontSize: 16 * t.scale, lineHeight: 24 * t.scale }]}
+        style={[
+          styles.input,
+          { color: t.fg, fontSize, lineHeight },
+          isRaw && { fontFamily: MONO },
+        ]}
       >
         {spans}
       </TextInput>
@@ -270,19 +284,49 @@ function toSpans(
 
 const plainAnsi = stripAnsi;
 
+/** Render raw protocol source as a single selectable run, preserving ANSI styling. */
+function rawToSpans(
+  source: string,
+  t: Theme,
+  targetText?: string,
+): { spans: ReactNode[]; range: { start: number; end: number } | null } {
+  const raw = source.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  const mono = t.monochromeEmoji;
+  const plain = hasAnsi(raw) ? stripAnsi(raw) : raw;
+  let range: { start: number; end: number } | null = null;
+  const needle = targetText ? stripAnsi(targetText).trim() : '';
+  if (needle) {
+    const idx = plain.indexOf(needle);
+    if (idx >= 0) {
+      const start = emojiTextLength(plain.slice(0, idx), mono);
+      const end = start + emojiTextLength(needle, mono);
+      if (end > start) range = { start, end };
+    }
+  }
+  const spans = hasAnsi(raw) ? ansiSpans(raw, t) : [<EmojiText key={0} text={raw} monochrome={mono} />];
+  return { spans, range };
+}
+
 function ansiSpans(text: string, t: Theme): ReactNode[] {
-  return parseAnsi(text, t.dark).map((span, i) => (
-    <Text
-      key={i}
-      style={{
-        color: span.style.fg,
-        backgroundColor: span.style.bg,
-        fontFamily: span.style.bold ? MONO_BOLD : undefined,
-      }}
-    >
-      <EmojiText text={span.text} monochrome={t.monochromeEmoji} />
-    </Text>
-  ));
+  return parseAnsi(text, t.dark).map((span, i) => {
+    const { fg, bg, bold, dim, italic, underline, inverse } = span.style;
+    const color = inverse ? (bg ?? t.chrome) : (fg ?? (dim ? t.muted : undefined));
+    const backgroundColor = inverse ? (fg ?? t.fg) : bg;
+    return (
+      <Text
+        key={i}
+        style={{
+          color,
+          backgroundColor,
+          fontFamily: bold ? MONO_BOLD : undefined,
+          fontStyle: italic ? 'italic' : undefined,
+          textDecorationLine: underline ? 'underline' : undefined,
+        }}
+      >
+        <EmojiText text={span.text} monochrome={t.monochromeEmoji} />
+      </Text>
+    );
+  });
 }
 
 const styles = StyleSheet.create({

@@ -78,7 +78,8 @@ import {
   type Color,
   type Theme,
 } from './src/theme';
-import { dataUri, isDownloadable, mimeFromUrl, sniffMime, textMimeFromUrl } from './src/media';
+import { dataUri, isBinaryBase64, isDownloadable, mimeFromUrl, sniffMime, textMimeFromUrl } from './src/media';
+import { decodeText } from './src/protocols/wire';
 import { ago, getCached, pinCached, putCached } from './src/pageCache';
 import { saveDownload } from './src/downloads';
 import { siteRoot } from './src/siteColors';
@@ -240,6 +241,50 @@ function streamLines(page: Page): Line[] {
   return [{ kind: 'notice', text: status }, ...body];
 }
 
+const charsetOfMeta = (meta: string) =>
+  /charset=([^;\s]+)/i.exec(meta)?.[1]?.replace(/["']/g, '') ?? 'utf-8';
+
+const isGenericMime = (mime: string) =>
+  mime === '' || mime === 'application/octet-stream' || mime === 'binary/octet-stream';
+
+/** Raw protocol source for copy/select mode (undefined falls back to rendered lines). */
+function sourceFor(page: Page | null): string | undefined {
+  if (!page || isInternal(page.url) || isFeedUrl(page.url)) return undefined;
+  if (page.stream) return streamOf(page.stream)?.text ?? (page.state === 'done' ? page.res.body : undefined);
+  if (page.state !== 'done' || page.res.status >= 40) return undefined;
+  const { meta, body, bodyBase64 } = page.res;
+  if (typeof bodyBase64 === 'string') {
+    const rawMime = meta.split(';')[0].trim().toLowerCase();
+    const canDecode =
+      !body &&
+      (rawMime.startsWith('text/') ||
+        (isGenericMime(rawMime) && !!textMimeFromUrl(page.url) && !isBinaryBase64(bodyBase64)));
+    return canDecode ? decodeText(bodyBase64, charsetOfMeta(meta)) : body || undefined;
+  }
+  return body;
+}
+
+/** Text used to locate and pre-select the long-pressed line inside raw source. */
+function selectNeedle(line: Line | undefined): string | undefined {
+  if (!line) return undefined;
+  switch (line.kind) {
+    case 'heading':
+    case 'list':
+    case 'quote':
+      return line.text;
+    case 'text':
+      return line.text;
+    case 'link':
+      return line.label || line.url;
+    case 'pre':
+      return line.text.split(/\r?\n/).find((l) => l.trim().length > 0);
+    case 'table':
+      return line.headers[0];
+    default:
+      return undefined;
+  }
+}
+
 function linesFor(page: Page | null): Line[] {
   if (!page) return [];
   if (isInternal(page.url)) return [{ kind: 'welcome' }];
@@ -263,38 +308,59 @@ function linesFor(page: Page | null): Line[] {
     return [{ kind: 'heading', level: 2, text: title }, ...(detail ? [{ kind: 'quote' as const, text: detail }] : [])];
   }
   const rawMime = meta.split(';')[0].trim().toLowerCase();
-  const mime =
-    rawMime === '' || rawMime === 'text/plain' || rawMime === 'application/octet-stream'
-      ? (textMimeFromUrl(page.url) ?? rawMime)
+  const hasBase64 = typeof bodyBase64 === 'string';
+  const generic = isGenericMime(rawMime);
+  const textExt = textMimeFromUrl(page.url);
+  // Decode text payloads mistakenly labelled as octet-stream instead of rendering blank.
+  const canDecodeTextFromBase64 =
+    hasBase64 &&
+    !body &&
+    (rawMime.startsWith('text/') || (generic && !!textExt && !isBinaryBase64(bodyBase64)));
+  const resolvedBody = canDecodeTextFromBase64 ? decodeText(bodyBase64, charsetOfMeta(meta)) : body;
+  const sniffed =
+    hasBase64 && bodyBase64.length > 0 && generic
+      ? sniffMime(bodyBase64, mimeFromUrl(page.url) ?? rawMime)
       : rawMime;
-  if (mime === GOPHER_MENU) return parseGopherMenu(body, page.url);
+  const mime =
+    rawMime === '' || rawMime === 'text/plain' || (generic && (!hasBase64 || canDecodeTextFromBase64))
+      ? (textExt ?? sniffed)
+      : sniffed;
+  if (mime === GOPHER_MENU) return parseGopherMenu(resolvedBody, page.url);
   if (mime === 'application/x-nex-directory') {
-    return parseGemtext(body).map((line) => line.kind === 'link'
+    return parseGemtext(resolvedBody).map((line) => line.kind === 'link'
       ? { ...line, href: resolveUrl(line.url, page.url), gopher: true }
       : { kind: 'text', text: line.kind === 'text' ? line.text : line.kind === 'heading' || line.kind === 'list' || line.kind === 'quote' ? line.text : line.kind === 'pre' ? line.text : '', gopher: true });
   }
   if (mime.startsWith('text/scroll')) {
     const info = formatScrollMeta(page.res.scrollMeta);
-    const parsed = parseScrolltext(body).map((l) => (l.kind === 'link' ? { ...l, href: resolveUrl(l.url, page.url) } : l));
+    const parsed = parseScrolltext(resolvedBody).map((l) => (l.kind === 'link' ? { ...l, href: resolveUrl(l.url, page.url) } : l));
     return info ? [{ kind: 'notice', text: info }, ...parsed] : parsed;
   }
   if (mime === 'text/markdown' || mime === 'text/x-markdown') {
-    return parseMarkdown(body).map((l) => (l.kind === 'link' ? { ...l, href: resolveUrl(l.url, page.url) } : l));
+    return parseMarkdown(resolvedBody).map((l) => (l.kind === 'link' ? { ...l, href: resolveUrl(l.url, page.url) } : l));
   }
   if (mime === '' || mime.startsWith('text/gemini')) {
     const spartan = page.url.startsWith('spartan://');
-    return parseGemtext(body, { spartanPrompts: spartan }).map((l) =>
+    return parseGemtext(resolvedBody, { spartanPrompts: spartan }).map((l) =>
       l.kind === 'link' ? { ...l, href: resolveUrl(l.url, page.url) } : l,
     );
   }
-  if (mime.startsWith('text/')) return [{ kind: 'pre', text: body, alt: '' }];
-  if (bodyBase64 && mime.startsWith('image/')) return [{ kind: 'image', uri: dataUri(bodyBase64, meta) }];
-  if (bodyBase64 && mime.startsWith('audio/'))
-    return [{ kind: 'audio', url: page.url, mime: meta, base64: bodyBase64 }];
-  if (bodyBase64 && mime.startsWith('video/'))
-    return [{ kind: 'video', url: page.url, mime: meta, base64: bodyBase64 }];
-  if (bodyBase64) return [{ kind: 'file', url: page.url, mime: meta, base64: bodyBase64 }];
-  return [{ kind: 'text', text: `Can't display ${meta}.` }];
+  if (mime.startsWith('text/') && (!hasBase64 || canDecodeTextFromBase64 || resolvedBody.length > 0)) {
+    return [{ kind: 'pre', text: resolvedBody, alt: '' }];
+  }
+  if (hasBase64 && bodyBase64.length > 0 && mime.startsWith('image/')) {
+    return [{ kind: 'image', uri: dataUri(bodyBase64, mime), url: page.url, mime, base64: bodyBase64 }];
+  }
+  if (hasBase64 && bodyBase64.length > 0 && mime.startsWith('audio/')) {
+    return [{ kind: 'audio', url: page.url, mime, base64: bodyBase64 }];
+  }
+  if (hasBase64 && bodyBase64.length > 0 && mime.startsWith('video/')) {
+    return [{ kind: 'video', url: page.url, mime, base64: bodyBase64 }];
+  }
+  if (hasBase64) {
+    return [{ kind: 'file', url: page.url, mime: mime || 'application/octet-stream', base64: bodyBase64 }];
+  }
+  return [{ kind: 'file', url: page.url, mime: mime || 'application/octet-stream', base64: utf8ToBase64(resolvedBody).base64 }];
 }
 
 function Browser({ home }: { home: string }) {
@@ -370,8 +436,8 @@ function Browser({ home }: { home: string }) {
   const [toast, setToast] = useState<(Toast & { url: string }) | null>(null);
   const [certWarning, setCertWarning] = useState<CertWarning | null>(null);
   const [menu, setMenu] = useState<LinkTarget | null>(null);
-  // Select-text mode: the page as one selectable text (see SelectView); null = off.
-  const [selectAt, setSelectAt] = useState<{ y: number; line?: number } | null>(null);
+  // Select-text mode: the page source as one selectable text (see SelectView); null = off.
+  const [selectAt, setSelectAt] = useState<{ y: number; line?: number; text?: string } | null>(null);
   const [streamOffer, setStreamOffer] = useState<{ id: number; url: string } | null>(null);
   const [findQuery, setFindQuery] = useState('');
   const [findIndex, setFindIndex] = useState(0);
@@ -880,7 +946,12 @@ function Browser({ home }: { home: string }) {
           }
         } else {
           clearLoading();
-          load(url); // not media after all (or a request): handle it like any link
+          // Reuse the fetched response instead of issuing a duplicate request for non-media files.
+          if (res.status >= 20 && res.status < 30) {
+            show({ id: ++reqId.current, url: res.url, state: 'done', res }, 'push');
+          } else {
+            load(url); // 1x input, 6x cert, 3x Titan, or error: handle through load()
+          }
         }
       } catch (e: any) {
         if (pageRef.current?.id !== targetPageId) return;
@@ -896,7 +967,7 @@ function Browser({ home }: { home: string }) {
       }
       return undefined;
     },
-    [clientCertFor, load, openSection, openExternal],
+    [clientCertFor, load, show, openSection, openExternal],
   );
 
   // Limit concurrent auto-loads so pages with many images/videos don't trip capsule
@@ -1075,10 +1146,28 @@ function Browser({ home }: { home: string }) {
       }
       if (loaded?.state === 'audio' || loaded?.state === 'video')
         return saveBytes(fileName(href), loaded.base64, loaded.mime);
+      const cur = pageRef.current;
+      if (cur?.state === 'done' && cur.url === href && typeof cur.res.bodyBase64 === 'string') {
+        return saveBytes(fileName(href), cur.res.bodyBase64, cur.res.meta || 'application/octet-stream');
+      }
       try {
         const res = await fetchMedia(href, clientCertFor);
-        if (res.status >= 20 && res.status < 30 && res.bodyBase64)
-          return saveBytes(fileName(href), res.bodyBase64, res.meta);
+        if (res.status >= 20 && res.status < 30) {
+          const base64 =
+            typeof res.bodyBase64 === 'string' ? res.bodyBase64 : utf8ToBase64(res.body).base64;
+          const mime = res.meta || (typeof res.bodyBase64 === 'string' ? 'application/octet-stream' : 'text/plain');
+          return saveBytes(fileName(res.url || href), base64, mime);
+        }
+        if (res.status >= 10 && res.status < 20) {
+          setInput({ url: res.url, status: res.status, meta: res.meta });
+          openSection('input');
+          return;
+        }
+        if (res.status >= 60 && res.status < 70) {
+          setCertRequest({ url: res.url, status: res.status, meta: res.meta });
+          openSection('identities');
+          return;
+        }
         if (res.status >= 40) {
           setToast({
             id: Date.now(),
@@ -1091,15 +1180,21 @@ function Browser({ home }: { home: string }) {
         setToast({
           id: Date.now(),
           url: href,
-          title: 'Nothing to download',
-          detail: 'That link is a page, not a file.',
+          title: "Couldn't download",
+          detail: res.meta || 'Unexpected response.',
           retry: false,
         });
       } catch (e: any) {
+        if (e instanceof CertChanged) {
+          const { host, known, fingerprint, expires } = e;
+          setCertWarning({ host, known, fingerprint, expires, url: href });
+          openSection('trust');
+          return;
+        }
         setToast({ id: Date.now(), url: href, ...describeError(e, href), full: `${href}\n${String(e?.message ?? e)}` });
       }
     },
-    [media, clientCertFor, saveBytes],
+    [media, clientCertFor, saveBytes, openSection],
   );
   const saveFile = useCallback((line: FileLine) => saveBytes(fileName(line.url), line.base64, line.mime), [saveBytes]);
   const saveViewed = useCallback(async () => {
@@ -1167,12 +1262,13 @@ function Browser({ home }: { home: string }) {
   /** History loads the latest page, falling back to cache only if connecting fails. */
   const openFromHistory = useCallback((url: string) => navigate(url), [navigate]);
 
-  /** Long-press on page text (or the navigator's Select text): select across the whole page. */
+  /** Long-press on page text (or the navigator's Select text): show raw source to select across. */
   const enterSelect = useCallback(
     (lineIndex?: number) => {
       const y = lastY.get(); // read here, not during render
       const line = typeof lineIndex === 'number' ? lineIndex : undefined;
-      collapseThen(() => setSelectAt({ y, line }));
+      const text = line !== undefined ? selectNeedle(linesRef.current[line]) : undefined;
+      collapseThen(() => setSelectAt({ y, line, text }));
     },
     [lastY, collapseThen],
   );
@@ -1321,6 +1417,10 @@ function Browser({ home }: { home: string }) {
 
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const lines = useMemo(() => linesFor(page), [page, page?.stream && streamVersion, feedVersion]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const pageSource = useMemo(() => sourceFor(page), [page, page?.stream && streamVersion]);
+  const linesRef = useRef<Line[]>(lines);
+  linesRef.current = lines;
   const feedChip = useMemo(() => {
     if (!page || page.state !== 'done' || page.stream || isInternal(page.url) || isFeedUrl(page.url)) return undefined;
     if (page.res.status < 20 || page.res.status >= 30) return undefined;
@@ -2811,9 +2911,11 @@ function Browser({ home }: { home: string }) {
           >
             <SelectView
               lines={lines}
+              source={pageSource}
               t={t}
               initialY={selectAt.y}
               initialLine={selectAt.line}
+              initialText={selectAt.text}
               contentStyle={contentStyle}
               onDone={exitSelect}
             />

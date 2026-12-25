@@ -137,7 +137,13 @@ export function isImageUrl(url: string): boolean {
 
 /** Last path segment, for naming downloads. */
 export function fileName(url: string): string {
-  const seg = parse(url).path.split('/').filter(Boolean).pop();
+  const { scheme, path } = parse(url);
+  const segs = path.split('/').filter(Boolean);
+  let seg = segs.pop();
+  // Single-segment Gopher URLs pack the item type right before the selector (e.g. /9archive.zip).
+  if (seg && segs.length === 0 && seg.length > 1 && (scheme === 'gopher' || scheme === 'gophers' || scheme === 'gopher+')) {
+    seg = seg.slice(1);
+  }
   try {
     return seg ? decodeURIComponent(seg) : 'download';
   } catch {

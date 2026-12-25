@@ -49,6 +49,62 @@ const MIME_FOR_EXT: Record<string, string> = {
   mkv: 'video/x-matroska',
   mov: 'video/quicktime',
   ogv: 'video/ogg',
+  avi: 'video/x-msvideo',
+  wmv: 'video/x-ms-wmv',
+  flv: 'video/x-flv',
+  '3gp': 'video/3gpp',
+  svg: 'image/svg+xml',
+  ico: 'image/x-icon',
+  tif: 'image/tiff',
+  tiff: 'image/tiff',
+  heic: 'image/heic',
+  heif: 'image/heif',
+  mid: 'audio/midi',
+  midi: 'audio/midi',
+  pdf: 'application/pdf',
+  ps: 'application/postscript',
+  epub: 'application/epub+zip',
+  djvu: 'image/vnd.djvu',
+  zip: 'application/zip',
+  gz: 'application/gzip',
+  tgz: 'application/gzip',
+  tar: 'application/x-tar',
+  bz2: 'application/x-bzip2',
+  xz: 'application/x-xz',
+  zst: 'application/zstd',
+  '7z': 'application/x-7z-compressed',
+  rar: 'application/vnd.rar',
+  doc: 'application/msword',
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  xls: 'application/vnd.ms-excel',
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  ppt: 'application/vnd.ms-powerpoint',
+  pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  odt: 'application/vnd.oasis.opendocument.text',
+  ods: 'application/vnd.oasis.opendocument.spreadsheet',
+  odp: 'application/vnd.oasis.opendocument.presentation',
+  rtf: 'application/rtf',
+  wasm: 'application/wasm',
+  exe: 'application/vnd.microsoft.portable-executable',
+  msi: 'application/x-msdownload',
+  apk: 'application/vnd.android.package-archive',
+  deb: 'application/vnd.debian.binary-package',
+  rpm: 'application/x-rpm',
+  dmg: 'application/x-apple-diskimage',
+  iso: 'application/x-iso9660-image',
+  bin: 'application/octet-stream',
+  img: 'application/octet-stream',
+  ttf: 'font/ttf',
+  otf: 'font/otf',
+  woff: 'font/woff',
+  woff2: 'font/woff2',
+  json: 'application/json',
+  xml: 'application/xml',
+  rss: 'application/rss+xml',
+  atom: 'application/atom+xml',
+  rdf: 'application/rdf+xml',
+  sqlite: 'application/vnd.sqlite3',
+  db: 'application/octet-stream',
 };
 
 /** Fallback MIME type from a URL's path extension when a server omits Content-Type. */
@@ -102,7 +158,23 @@ const asciiAt = (bytes: Uint8Array, start: number, text: string) => {
   return true;
 };
 
-/** Sniff common image, audio and video formats from the start of a base64 payload. */
+/**
+ * Peek at the start of a base64 payload to tell binary files apart from text.
+ * ESC (0x1b) is allowed so ANSI-coloured pages still count as text.
+ */
+export function isBinaryBase64(base64: string): boolean {
+  const b = peekBytes(base64, 1368); // ~1024 decoded bytes
+  if (!b.length) return false;
+  let ctrl = 0;
+  for (let i = 0; i < b.length; i++) {
+    const c = b[i];
+    if (c === 0) return true;
+    if (c < 0x09 || (c >= 0x0e && c <= 0x1a) || (c >= 0x1c && c <= 0x1f)) ctrl++;
+  }
+  return ctrl / b.length > 0.1;
+}
+
+/** Sniff common image, audio, video and binary container formats from a base64 payload. */
 export function sniffMime(base64: string, fallback: string): string {
   const b = peekBytes(base64);
   if (b.length >= 8 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47) return 'image/png';
@@ -145,6 +217,27 @@ export function sniffMime(base64: string, fallback: string): string {
   if (asciiAt(b, 0, 'OggS')) return fallback.startsWith('video/') ? fallback : 'audio/ogg';
   if (asciiAt(b, 0, 'fLaC')) return 'audio/flac';
   if (b.length >= 12 && asciiAt(b, 0, 'RIFF') && asciiAt(b, 8, 'WAVE')) return 'audio/wav';
+  if (asciiAt(b, 0, 'MThd')) return 'audio/midi';
+  if (asciiAt(b, 0, '%PDF-')) return 'application/pdf';
+  if (
+    b.length >= 4 &&
+    b[0] === 0x50 &&
+    b[1] === 0x4b &&
+    ((b[2] === 0x03 && b[3] === 0x04) || (b[2] === 0x05 && b[3] === 0x06) || (b[2] === 0x07 && b[3] === 0x08))
+  ) {
+    return fallback && fallback !== 'application/octet-stream' && !fallback.startsWith('text/')
+      ? fallback
+      : 'application/zip';
+  }
+  if (b.length >= 2 && b[0] === 0x1f && b[1] === 0x8b) return 'application/gzip';
+  if (asciiAt(b, 0, 'BZh')) return 'application/x-bzip2';
+  if (b.length >= 6 && b[0] === 0xfd && asciiAt(b, 1, '7zXZ') && b[5] === 0x00) return 'application/x-xz';
+  if (b.length >= 6 && asciiAt(b, 0, '7z') && b[2] === 0xbc && b[3] === 0xaf && b[4] === 0x27 && b[5] === 0x1c)
+    return 'application/x-7z-compressed';
+  if (asciiAt(b, 0, 'Rar!')) return 'application/vnd.rar';
+  if (b.length >= 4 && b[0] === 0x00 && asciiAt(b, 1, 'asm')) return 'application/wasm';
+  if (b.length >= 4 && b[0] === 0x7f && asciiAt(b, 1, 'ELF')) return 'application/x-elf';
+  if (asciiAt(b, 0, 'SQLite format 3\0')) return 'application/vnd.sqlite3';
   return fallback;
 }
 
@@ -180,9 +273,21 @@ export const dataUri = (base64: string, mime: string) => `data:${mime.split(';')
 
 const VIDEO_EXT = /\.(mp4|m4v|webm|mkv|mov|ogv)$/i;
 
-/** Links worth offering "Download" for: images, audio, video, and Gopher binary items. */
+const DOWNLOAD_SCHEMES = new Set([
+  'gemini',
+  'gopher',
+  'gopher+',
+  'gophers',
+  'finger',
+  'spartan',
+  'nex',
+  'guppy',
+  'scroll',
+]);
+
+/** Offer "Download" for media links and any browsable smolweb link regardless of extension. */
 export function isDownloadable(url: string): boolean {
   if (mediaKindOf(url)) return true;
-  const { scheme, path } = parse(url);
-  return (scheme === 'gopher' || scheme === 'gophers' || scheme === 'gopher+') && '4569'.includes(path.charAt(1) || '-');
+  const { scheme } = parse(url);
+  return DOWNLOAD_SCHEMES.has(scheme);
 }
