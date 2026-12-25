@@ -15,14 +15,14 @@ import Animated, { FadeIn, FadeOut, useAnimatedStyle, useSharedValue, withSpring
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { cacheFile, type MediaKind } from '../media';
 import { EmojiText, LinearProgress } from './m3';
-import { useBarOverride, type Theme } from '../theme';
+import { useBarOverride, type Color, type Theme } from '../theme';
 import { displayUrl, fileName } from '../url';
 
 export type MediaState =
   | { state: 'loading'; bytes?: number } // bytes received so far (native transport)
   | { state: 'image'; uri: string }
-  | { state: 'audio'; base64: string; mime: string }
-  | { state: 'video'; base64: string; mime: string }
+  | { state: 'audio'; base64: string; mime: string; autoPlay?: boolean }
+  | { state: 'video'; base64: string; mime: string; autoPlay?: boolean }
   | { state: 'error'; message: string };
 
 /**
@@ -97,18 +97,24 @@ export function MediaCard({
             onLongPress={(e) => onMenu({ x: e.nativeEvent.pageX, y: e.nativeEvent.pageY })}
             accessibilityLabel="Open image full screen"
           >
-            <FittedImage uri={media.uri} style={styles.preview} />
+            <FittedImage uri={media.uri} style={styles.preview} mutedColor={t.muted} />
           </Pressable>
         </Animated.View>
       )}
       {media?.state === 'audio' && (
         <Animated.View entering={FadeIn.duration(200)} style={styles.playerWrap}>
-          <AudioPlayerView t={t} base64={media.base64} mime={media.mime} autoPlay />
+          <AudioPlayerView t={t} base64={media.base64} mime={media.mime} autoPlay={media.autoPlay} />
         </Animated.View>
       )}
       {media?.state === 'video' && (
         <Animated.View entering={FadeIn.duration(200)} style={styles.videoWrap}>
-          <VideoPlayerView base64={media.base64} mime={media.mime} autoPlay style={styles.video} />
+          <VideoPlayerView
+            base64={media.base64}
+            mime={media.mime}
+            autoPlay={media.autoPlay}
+            mutedColor={t.muted}
+            style={styles.video}
+          />
         </Animated.View>
       )}
       {media?.state === 'error' && <Text style={[styles.error, { color: t.error }]}>{media.message}</Text>}
@@ -119,12 +125,66 @@ export function MediaCard({
 const KIND_ICON = { image: 'image-outline', audio: 'musical-notes-outline', video: 'film-outline' } as const;
 const KIND_LABEL = { image: 'Image', audio: 'Audio', video: 'Video' } as const;
 
+// Remember aspect ratios by a short key (never retain multi-MB data URIs as Map keys)
+// so remounted images on tab hand-offs start at their real height with no jump.
+const ratioCache = new Map<string, number>();
+const MAX_RATIO_CACHE = 100;
+function ratioKey(uri: string): string {
+  return `${uri.length}:${uri.slice(0, 48)}:${uri.slice(-32)}`;
+}
+function rememberRatio(key: string, ratio: number) {
+  ratioCache.delete(key);
+  ratioCache.set(key, ratio);
+  if (ratioCache.size > MAX_RATIO_CACHE) {
+    const oldest = ratioCache.keys().next().value;
+    if (oldest !== undefined) ratioCache.delete(oldest);
+  }
+}
+
 /**
  * An image at full width, keeping its aspect ratio. expo-image, not React Native's
  * Image: it animates GIFs and WebP, and shows images at once (no fade-in).
  */
-export function FittedImage({ uri, style }: { uri: string; style?: object }) {
-  const [ratio, setRatio] = useState<number | null>(null);
+export function FittedImage({
+  uri,
+  style,
+  mutedColor,
+  onReady,
+}: {
+  uri: string;
+  style?: object;
+  mutedColor?: Color;
+  onReady?: () => void;
+}) {
+  const key = useMemo(() => ratioKey(uri), [uri]);
+  const [ratio, setRatio] = useState<number | null>(() => ratioCache.get(key) ?? null);
+  const [failed, setFailed] = useState(false);
+  const readyRef = useRef(onReady);
+  readyRef.current = onReady;
+  const firedFor = useRef<string | null>(null);
+  const fireReady = () => {
+    if (firedFor.current === key) return;
+    firedFor.current = key;
+    readyRef.current?.();
+  };
+  const prevKey = useRef(key);
+  useEffect(() => {
+    if (prevKey.current === key) return;
+    prevKey.current = key;
+    setRatio(ratioCache.get(key) ?? null);
+    setFailed(false);
+    firedFor.current = null;
+  }, [key]);
+  if (failed) {
+    return (
+      <View style={[styles.unsupported, style]}>
+        <Ionicons name="image-outline" size={20} color={mutedColor} />
+        <Text style={[styles.unsupportedText, mutedColor ? { color: mutedColor } : null]}>
+          Can&apos;t preview this format · long-press to download
+        </Text>
+      </View>
+    );
+  }
   return (
     <ExpoImage
       source={{ uri }}
@@ -132,7 +192,16 @@ export function FittedImage({ uri, style }: { uri: string; style?: object }) {
       transition={0}
       onLoad={(e) => {
         const { width, height } = e.source;
-        if (width && height) setRatio(width / height);
+        if (width && height) {
+          const r = width / height;
+          rememberRatio(key, r);
+          setRatio(r);
+        }
+      }}
+      onDisplay={fireReady}
+      onError={() => {
+        setFailed(true);
+        fireReady();
       }}
       style={[{ width: '100%', aspectRatio: ratio ?? 1.5 }, style]}
     />
@@ -144,15 +213,18 @@ export function VideoPlayerView({
   base64,
   mime,
   autoPlay,
+  mutedColor,
   style,
 }: {
   base64: string;
   mime: string;
   autoPlay?: boolean;
+  mutedColor?: Color;
   style?: object;
 }) {
   const uri = useMemo(() => cacheFile(base64, mime), [base64, mime]);
   const [ratio, setRatio] = useState(16 / 9);
+  const [failed, setFailed] = useState(false);
   const player = useVideoPlayer(uri, (p) => {
     if (autoPlay) p.play();
   });
@@ -161,8 +233,24 @@ export function VideoPlayerView({
       const size = videoTrack?.size;
       if (size?.width && size.height) setRatio(size.width / size.height);
     });
-    return () => sub.remove();
+    const statusSub = player.addListener('statusChange', ({ status }) => {
+      if (status === 'error') setFailed(true);
+    });
+    return () => {
+      sub.remove();
+      statusSub.remove();
+    };
   }, [player]);
+  if (failed) {
+    return (
+      <View style={[styles.unsupported, style]}>
+        <Ionicons name="film-outline" size={20} color={mutedColor} />
+        <Text style={[styles.unsupportedText, mutedColor ? { color: mutedColor } : null]}>
+          Can&apos;t play this video · long-press to download
+        </Text>
+      </View>
+    );
+  }
   return (
     <VideoView
       player={player}
@@ -508,6 +596,8 @@ const styles = StyleSheet.create({
   times: { flexDirection: 'row', justifyContent: 'space-between', marginTop: 2 },
   time: { fontSize: 12, fontVariant: ['tabular-nums'] },
   error: { fontSize: 13, paddingHorizontal: 12, paddingBottom: 12 },
+  unsupported: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, padding: 18 },
+  unsupportedText: { fontSize: 13 },
   viewer: { ...StyleSheet.absoluteFill, backgroundColor: 'rgba(0,0,0,0.94)' },
   viewerImage: { width: '100%', height: '100%' },
   viewerBar: { position: 'absolute', left: 12, right: 12, flexDirection: 'row', justifyContent: 'space-between' },

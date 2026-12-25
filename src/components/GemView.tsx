@@ -31,6 +31,7 @@ import Animated, {
 import { hasAnsi, parseAnsi, stripAnsi } from '../ansi';
 import { MONO, MONO_BOLD } from '../fonts';
 import type { Line } from '../gemtext';
+import { parseInline, type TextFormat } from '../inline';
 import type { Theme } from '../theme';
 import { mediaKindOf } from '../media';
 import { displayUrl, fileName, visitKey } from '../url';
@@ -48,6 +49,7 @@ type Props = {
   visited: Set<string>;
   media: Record<string, MediaState>;
   onMedia: (href: string) => void; // load/preview or put away an image/audio link
+  onAutoMedia?: (href: string) => void; // auto-load media links as they scroll into view
   onView: (uri: string) => void; // full-screen image
   onLink: (href: string) => void;
   onInputRequest?: (url: string, prompt: string) => void;
@@ -72,6 +74,8 @@ type Props = {
 /** Find in page: highlight `query`; the active match is occurrence `occ` on line `line`. */
 export type Find = { query: string; line: number; occ: number };
 
+const MEDIA_VIEWABILITY = { itemVisiblePercentThreshold: 1, minimumViewTime: 80 };
+
 type Ctx = Pick<
   Props,
   | 't'
@@ -88,7 +92,9 @@ type Ctx = Pick<
   | 'onSaveFile'
   | 'find'
   | 'onSelectText'
->;
+> & {
+  onImageReady?: (uri: string) => void;
+};
 
 /** Renders a page. Nothing else on screen but the capsule. */
 export const GemView = memo(
@@ -102,6 +108,7 @@ export const GemView = memo(
       visited,
       media,
       onMedia,
+      onAutoMedia,
       onView,
       onLink,
       onInputRequest,
@@ -153,6 +160,12 @@ export const GemView = memo(
     // A page returning to a saved position stays invisible until it's scrolled
     // there, then fades in: no flash of the top of the page, no visible jump.
     const [ready, setReady] = useState(!restoreY);
+    // An image-only page waits for its decoded bitmap to display before reporting
+    // ready, so tab hand-offs keep the neighbour panel up until the new image is painted.
+    const imageUri = lines.length === 1 && lines[0].kind === 'image' ? lines[0].uri : null;
+    const [loadedImageUri, setLoadedImageUri] = useState<string | null>(null);
+    const imageReady = !imageUri || loadedImageUri === imageUri;
+    const onImageReady = useCallback((uri: string) => setLoadedImageUri(uri), []);
     useImperativeHandle(ref, () => list.current as FlatList<Line>, [list]);
     // On a stream, end the viewport right above the navigator/input/keyboard so older
     // content clips at the top and the newest lines are never covered.
@@ -174,12 +187,17 @@ export const GemView = memo(
       },
     );
     useEffect(() => {
-      if (ready) {
+      if (ready && imageReady) {
         onReady?.();
         reportFits();
       }
       // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [ready]);
+    }, [ready, imageReady]);
+    useEffect(() => {
+      if (!imageUri || imageReady) return;
+      const fallback = setTimeout(() => setLoadedImageUri(imageUri), 600);
+      return () => clearTimeout(fallback);
+    }, [imageUri, imageReady]);
     // Split view: focusing an already-mounted pane attaches onFits without remounting or re-laying out.
     useEffect(() => {
       if (!onFits) {
@@ -195,9 +213,37 @@ export const GemView = memo(
       return () => clearTimeout(fallback);
     }, [ready]);
 
+    // Auto-load visible media cards as they scroll into view (stable refs required by FlatList).
+    const onAutoMediaRef = useRef(onAutoMedia);
+    onAutoMediaRef.current = onAutoMedia;
+    const visibleMediaRef = useRef<Set<string>>(new Set());
+    const triggerVisibleMedia = useCallback(() => {
+      const fn = onAutoMediaRef.current;
+      if (!fn) return;
+      for (const href of visibleMediaRef.current) fn(href);
+    }, []);
+    const onViewableItemsChanged = useRef(
+      ({ viewableItems }: { viewableItems: Array<{ item: Line }> }) => {
+        const next = new Set<string>();
+        for (const v of viewableItems) {
+          if (v.item?.kind !== 'link') continue;
+          const href = v.item.href ?? v.item.url;
+          if (mediaKindOf(href)) next.add(href);
+        }
+        visibleMediaRef.current = next;
+        const fn = onAutoMediaRef.current;
+        if (!fn) return;
+        for (const href of next) fn(href);
+      },
+    ).current;
+    // Turning auto-load on while a page is open immediately loads media already on screen.
+    useEffect(() => {
+      if (onAutoMedia) triggerVisibleMedia();
+    }, [onAutoMedia, triggerVisibleMedia]);
+
     const ctx = useMemo<Ctx>(
-      () => ({ t, pageHost, pageScheme, tabSwipeGesture, visited, media, onMedia, onView, onLink, onInputRequest, onLinkMenu, onSaveFile, find, onSelectText }),
-      [t, pageHost, pageScheme, tabSwipeGesture, visited, media, onMedia, onView, onLink, onInputRequest, onLinkMenu, onSaveFile, find, onSelectText],
+      () => ({ t, pageHost, pageScheme, tabSwipeGesture, visited, media, onMedia, onView, onLink, onInputRequest, onLinkMenu, onSaveFile, find, onSelectText, onImageReady }),
+      [t, pageHost, pageScheme, tabSwipeGesture, visited, media, onMedia, onView, onLink, onInputRequest, onLinkMenu, onSaveFile, find, onSelectText, onImageReady],
     );
     const gopherPage = lines.length > 0 && lines.every((l) => (l as any).gopher || l.kind === 'notice');
     const renderItem = useCallback(
@@ -269,6 +315,8 @@ export const GemView = memo(
           maxToRenderPerBatch={16}
           updateCellsBatchingPeriod={32}
           windowSize={9}
+          viewabilityConfig={MEDIA_VIEWABILITY}
+          onViewableItemsChanged={onViewableItemsChanged}
           // No removeClippedSubviews: on Android, rows it re-attached after scrolling sometimes
           // ignored taps until the list laid out again (links that "didn't click"). The list
           // already only keeps windowSize screens of rows mounted.
@@ -388,11 +436,13 @@ function PreScroll({
   );
 }
 
-// Material 3 type scale: headline/title roles for headings, bodyLarge for text.
+// Material 3 type scale: headline/title roles for headings, bodyLarge for text (5 levels for Scrolltext/Markdown).
 const HEADINGS = {
   1: { size: 28, line: 36, weight: '400' },
   2: { size: 22, line: 28, weight: '500' },
-  3: { size: 16, line: 24, weight: '500' },
+  3: { size: 18, line: 24, weight: '500' },
+  4: { size: 16, line: 22, weight: '600' },
+  5: { size: 14, line: 20, weight: '600' },
 } as const;
 
 // JetBrains Mono's full-block and box-drawing glyphs span y=-300..1020 (1.32× em).
@@ -413,7 +463,7 @@ function GopherRow({ line, index, ctx }: { line: Line; index: number; ctx: Ctx }
   const scheme = href.split(':')[0].toLowerCase();
   const icon: LinkIcon | null = !isLink
     ? null
-    : scheme === 'gopher' || scheme === 'gophers'
+    : scheme === 'gopher' || scheme === 'gopher+' || scheme === 'gophers'
       ? gopherIcon(href)
       : protocolIcon(scheme);
   const isVisited = isLink && visited.has(visitKey(href));
@@ -465,7 +515,12 @@ function GopherRow({ line, index, ctx }: { line: Line; index: number; ctx: Ctx }
 
 const GemLine = memo(function GemLine({ line, index, ctx }: { line: Line; index: number; ctx: Ctx }) {
   const { t } = ctx;
-  const hi = (text: string) => <Highlight text={text} find={ctx.find} index={index} t={t} />;
+  const hi = (text: string, fmt?: TextFormat) =>
+    fmt ? (
+      <RichText text={text} fmt={fmt} find={ctx.find} index={index} t={t} onLink={ctx.onLink} fontSize={body.fontSize as number} />
+    ) : (
+      <Highlight text={text} find={ctx.find} index={index} t={t} />
+    );
   const s = t.scale;
   const body: TextStyle = { color: t.fg, fontSize: 16 * s, lineHeight: 24 * s, letterSpacing: 0.15 };
   switch (line.kind) {
@@ -476,7 +531,7 @@ const GemLine = memo(function GemLine({ line, index, ctx }: { line: Line; index:
           onLongPress={() => ctx.onSelectText?.(index)}
           accessibilityRole="header"
           style={{
-            color: line.level === 3 ? t.accent : t.fg,
+            color: line.level === 3 ? t.accent : line.level === 5 ? t.muted : t.fg,
             fontSize: h.size * s,
             lineHeight: h.line * s,
             fontWeight: h.weight,
@@ -484,29 +539,48 @@ const GemLine = memo(function GemLine({ line, index, ctx }: { line: Line; index:
             marginBottom: 6,
           }}
         >
-          {hi(line.text)}
+          {hi(line.text, line.fmt)}
         </Text>
       );
     }
     case 'link':
       return <LinkLine line={line} index={index} ctx={ctx} body={body} />;
-    case 'list':
+    case 'list': {
+      const depth = line.depth ?? 0;
+      const bullet =
+        line.checked !== undefined ? null : line.marker ?? (depth === 0 ? '•' : depth === 1 ? '◦' : '▪');
       return (
-        <View style={styles.listRow}>
-          <Text style={[body, { color: t.accent }]}>•</Text>
+        <View style={[styles.listRow, { paddingLeft: 4 + depth * 18 }]}>
+          {line.checked !== undefined ? (
+            <Ionicons
+              name={line.checked ? 'checkbox-outline' : 'square-outline'}
+              size={17 * s}
+              color={line.checked ? t.accent : t.muted}
+              style={{ marginTop: Math.round(3 * s) }}
+            />
+          ) : (
+            <Text style={[body, { color: t.accent, minWidth: line.marker ? 18 * s : undefined }]}>{bullet}</Text>
+          )}
           <Text onLongPress={() => ctx.onSelectText?.(index)} style={[body, styles.flex]}>
-            {hi(line.text)}
+            {hi(line.text, line.fmt)}
           </Text>
         </View>
       );
-    case 'quote':
+    }
+    case 'quote': {
+      const depth = line.depth ?? 1;
       return (
-        <View style={[styles.quote, { borderColor: t.accent }]}>
+        <View style={[styles.quote, { borderColor: t.accent, marginLeft: (depth - 1) * 12 }]}>
           <Text onLongPress={() => ctx.onSelectText?.(index)} style={[body, { color: t.muted }]}>
-            {hi(line.text)}
+            {hi(line.text, line.fmt)}
           </Text>
         </View>
       );
+    }
+    case 'hr':
+      return <View style={[styles.hr, { backgroundColor: t.border }]} />;
+    case 'table':
+      return <TableBlock line={line} index={index} ctx={ctx} />;
     case 'pre': {
       const { fontSize, lineHeight } = monoMetrics(t);
       return (
@@ -541,7 +615,12 @@ const GemLine = memo(function GemLine({ line, index, ctx }: { line: Line; index:
     case 'image':
       return (
         <Pressable onPress={() => ctx.onView(line.uri)} accessibilityLabel="Open image full screen">
-          <FittedImage uri={line.uri} style={styles.image} />
+          <FittedImage
+            uri={line.uri}
+            style={styles.image}
+            mutedColor={t.muted}
+            onReady={ctx.onImageReady ? () => ctx.onImageReady!(line.uri) : undefined}
+          />
         </Pressable>
       );
     case 'audio':
@@ -573,7 +652,7 @@ const GemLine = memo(function GemLine({ line, index, ctx }: { line: Line; index:
     default:
       return (
         <Text onLongPress={() => ctx.onSelectText?.(index)} style={body}>
-          {hasAnsi(line.text) ? <Ansi text={line.text} t={t} /> : hi(line.text)}
+          {hasAnsi(line.text) ? <Ansi text={line.text} t={t} /> : hi(line.text, line.fmt)}
         </Text>
       );
   }
@@ -617,11 +696,14 @@ function LinkLine({
     scheme === 'gemini' ||
     scheme === 'titan' ||
     scheme === 'gopher' ||
+    scheme === 'gopher+' ||
     scheme === 'gophers' ||
     scheme === 'finger' ||
     scheme === 'spartan' ||
     scheme === 'nex' ||
-    scheme === 'guppy' || scheme === 'misfin'; // opens in Joon
+    scheme === 'guppy' ||
+    scheme === 'scroll' ||
+    scheme === 'misfin'; // opens in Joon
   const host = smol ? displayUrl(href).host : '';
   const otherCapsule = smol && host !== ctx.pageHost;
   const visited = ctx.visited.has(visitKey(href));
@@ -629,11 +711,11 @@ function LinkLine({
   const leading = !gopher && t.emojiLinkIcons ? splitLeadingEmoji(line.label) : null;
   const label = leading ? leading.rest : line.label;
   const sameCapsule =
-    (scheme === 'gemini' || scheme === 'spartan' || scheme === 'nex' || scheme === 'guppy') &&
+    (scheme === 'gemini' || scheme === 'spartan' || scheme === 'nex' || scheme === 'guppy' || scheme === 'scroll') &&
     scheme === ctx.pageScheme &&
     host === ctx.pageHost;
   const icon: LinkIcon =
-    scheme === 'gopher' || scheme === 'gophers'
+    scheme === 'gopher' || scheme === 'gopher+' || scheme === 'gophers'
       ? gopherIcon(href)
       : sameCapsule
         ? { set: 'ion', name: 'arrow-forward' }
@@ -682,6 +764,12 @@ function LinkLine({
             <Text style={[styles.linkText, { color: t.accent }]}>
               <Highlight text={label} find={ctx.find} index={index} t={t} />
             </Text>
+            {!!line.meta && (
+              <Text style={{ color: t.muted, fontSize: 13 * t.scale }}>
+                {'  '}
+                {line.meta}
+              </Text>
+            )}
             {(otherCapsule || scheme !== 'gemini') && (
               <Text style={{ color: t.muted, fontSize: 13 * t.scale }}>
                 {'  '}
@@ -718,6 +806,7 @@ function protocolIcon(scheme: string): LinkIcon {
   if (scheme === 'finger') return { set: 'mci', name: 'hand-pointing-right' };
   if (scheme === 'nex') return { set: 'mci', name: 'file-tree-outline' };
   if (scheme === 'guppy') return { set: 'mci', name: 'ip-network-outline' };
+  if (scheme === 'scroll') return { set: 'mci', name: 'script-text-outline' };
   if (scheme === 'spartan') return { set: 'ion', name: 'shield-outline' };
   if (scheme === 'gemini') return { set: 'ion', name: 'planet-outline' };
   if (scheme === 'misfin' || scheme === 'mailto') return { set: 'ion', name: 'mail-outline' };
@@ -730,7 +819,7 @@ function protocolIcon(scheme: string): LinkIcon {
  * A menu is a gopherhole, so it gets a hole; other items keep what they are.
  */
 function gopherIcon(href: string): LinkIcon {
-  const type = href.replace(/^gophers?:\/\/[^/]*\/?/, '').charAt(0) || '1';
+  const type = href.replace(/^gopher[s+]?:\/\/[^/]*\/?/, '').charAt(0) || '1';
   switch (type) {
     case '1':
       return { set: 'mci', name: 'tunnel-outline' }; // a gopherhole (menu)
@@ -748,6 +837,154 @@ function gopherIcon(href: string): LinkIcon {
     default:
       return { set: 'mci', name: 'tunnel-outline' };
   }
+}
+
+/** Render Markdown or Scrolltext inline spans (code, bold, italic, strike, inline links). */
+function RichText({
+  text,
+  fmt,
+  find,
+  index,
+  t,
+  onLink,
+  fontSize,
+}: {
+  text: string;
+  fmt: TextFormat;
+  find?: Find;
+  index: number;
+  t: Theme;
+  onLink: (href: string) => void;
+  fontSize: number;
+}) {
+  const spans = useMemo(() => parseInline(text, fmt), [text, fmt]);
+  const codeSize = Math.round(fontSize * 0.9);
+  return (
+    <>
+      {spans.map((span, i) => {
+        if (span.kind === 'code') {
+          return (
+            <Text
+              key={i}
+              style={{
+                fontFamily: MONO,
+                fontSize: codeSize,
+                backgroundColor: t.surface,
+                color: t.fg,
+              }}
+            >
+              {` ${span.text} `}
+            </Text>
+          );
+        }
+        if (span.kind === 'link') {
+          return (
+            <Text
+              key={i}
+              onPress={() => onLink(span.url)}
+              style={{
+                color: t.accent,
+                fontWeight: span.bold ? '700' : '500',
+                fontStyle: span.italic ? 'italic' : undefined,
+                textDecorationLine: span.strike ? 'line-through' : 'underline',
+              }}
+            >
+              <Highlight text={span.label} find={find} index={index} t={t} />
+            </Text>
+          );
+        }
+        return (
+          <Text
+            key={i}
+            style={{
+              fontWeight: span.bold ? '700' : undefined,
+              fontStyle: span.italic ? 'italic' : undefined,
+              textDecorationLine: span.strike ? 'line-through' : undefined,
+            }}
+          >
+            <Highlight text={span.text} find={find} index={index} t={t} />
+          </Text>
+        );
+      })}
+    </>
+  );
+}
+
+/** Horizontally scrollable GFM table with aligned columns and inline formatting in every cell. */
+function TableBlock({ line, index, ctx }: { line: Extract<Line, { kind: 'table' }>; index: number; ctx: Ctx }) {
+  const { t } = ctx;
+  const s = t.scale;
+  const cellFont = 14 * s;
+  const cellLine = Math.round(20 * s);
+  const colWidths = useMemo(() => {
+    const count = line.headers.length;
+    const widths: number[] = [];
+    for (let c = 0; c < count; c++) {
+      let maxLen = (line.headers[c] ?? '').length;
+      for (const r of line.rows) maxLen = Math.max(maxLen, (r[c] ?? '').length);
+      widths.push(Math.min(240 * s, Math.max(68 * s, Math.ceil(maxLen * 8.2 * s) + 24)));
+    }
+    return widths;
+  }, [line.headers, line.rows, s]);
+
+  const renderCell = (value: string, c: number, header: boolean) => {
+    const textAlign = line.align?.[c] ?? 'left';
+    return (
+      <View
+        key={c}
+        style={[
+          styles.tableCell,
+          { width: colWidths[c] },
+          c > 0 && { borderLeftWidth: StyleSheet.hairlineWidth, borderLeftColor: t.border },
+        ]}
+      >
+        <Text
+          onLongPress={() => ctx.onSelectText?.(index)}
+          style={{
+            color: t.fg,
+            fontSize: cellFont,
+            lineHeight: cellLine,
+            fontWeight: header ? '600' : undefined,
+            textAlign,
+          }}
+        >
+          {line.fmt ? (
+            <RichText
+              text={value}
+              fmt={line.fmt}
+              find={ctx.find}
+              index={index}
+              t={t}
+              onLink={ctx.onLink}
+              fontSize={cellFont}
+            />
+          ) : (
+            <Highlight text={value} find={ctx.find} index={index} t={t} />
+          )}
+        </Text>
+      </View>
+    );
+  };
+
+  return (
+    <View style={styles.tableWrap}>
+      <PreScroll style={styles.gopherPageScroll} label="Table" tabSwipeGesture={ctx.tabSwipeGesture}>
+        <View style={[styles.tableCard, { borderColor: t.border }]}>
+          <View style={[styles.tableRow, { backgroundColor: t.surface }]}>
+            {line.headers.map((h, c) => renderCell(h, c, true))}
+          </View>
+          {line.rows.map((row, r) => (
+            <View
+              key={r}
+              style={[styles.tableRow, { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: t.border }]}
+            >
+              {row.map((cell, c) => renderCell(cell, c, false))}
+            </View>
+          ))}
+        </View>
+      </PreScroll>
+    </View>
+  );
 }
 
 /** Text with find-in-page matches marked; the active match stands out. */
@@ -844,6 +1081,11 @@ const styles = StyleSheet.create({
   listRow: { flexDirection: 'row', gap: 10, paddingLeft: 4 },
   flex: { flex: 1 },
   quote: { borderLeftWidth: 3, paddingLeft: 14, marginVertical: 6 },
+  hr: { height: StyleSheet.hairlineWidth, marginVertical: 14 },
+  tableWrap: { marginVertical: 10 },
+  tableCard: { borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, overflow: 'hidden', minWidth: '100%' },
+  tableRow: { flexDirection: 'row', alignItems: 'stretch' },
+  tableCell: { paddingHorizontal: 10, paddingVertical: 8, justifyContent: 'center' },
   preWrap: { marginVertical: 8 },
   alt: { fontSize: 12, marginBottom: 4, marginLeft: 4 },
   preBox: { borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, overflow: 'hidden' },

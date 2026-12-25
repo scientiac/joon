@@ -1,5 +1,5 @@
 import type { GeminiResponse } from '../gemini';
-import { mimeFromUrl } from '../media';
+import { mimeFromUrl, textMimeFromUrl } from '../media';
 import { parse } from '../url';
 import { decodeText, tcp } from './wire';
 
@@ -20,8 +20,8 @@ export async function fetchNex(url: string): Promise<GeminiResponse> {
   const path = p.path || '/';
   const { base64 } = await tcp(host, port, `${path}\r\n`);
   const directory = !p.path || p.path.endsWith('/');
-  const extensionMime = mimeFromUrl(url)?.toLowerCase();
-  const mime = directory ? 'application/x-nex-directory' : /\.gmi$/i.test(p.path) ? 'text/gemini' : extensionMime || TEXT_MIME;
+  const extensionMime = (textMimeFromUrl(url) ?? mimeFromUrl(url))?.toLowerCase();
+  const mime = directory ? 'application/x-nex-directory' : extensionMime || TEXT_MIME;
   if (mime.startsWith('text/') || mime === 'application/json' || mime.endsWith('+json') || mime === 'application/x-nex-directory') {
     const charset = /charset=([^;\s]+)/i.exec(mime)?.[1] ?? 'utf-8';
     const body = decodeText(base64, charset);

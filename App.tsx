@@ -48,6 +48,7 @@ import { hasAnsi } from './src/ansi';
 import { useBookmarks } from './src/bookmarks';
 import { fetchAny, fetchMedia, GOPHER_MENU, isBrowsable, parseGopherMenu } from './src/protocols';
 import { parseMisfinTarget, sendMisfin } from './src/protocols/misfin';
+import { formatScrollMeta, parseScrolltext } from './src/protocols/scroll';
 import { CertChanged, trustCert } from './src/tofu';
 import { fontAssets } from './src/fonts';
 import { addressTarget, fetchGemini, resolveUrl, transport, type GeminiResponse } from './src/gemini';
@@ -61,7 +62,8 @@ import {
   streamOf,
   useStreamVersion,
 } from './src/streams';
-import { parseGemtext, type Line } from './src/gemtext';
+import { parseGemtext, parseMarkdown, type Line } from './src/gemtext';
+import { inlinePlainText } from './src/inline';
 import { useHistory } from './src/history';
 import { IdentitiesProvider, useIdentities } from './src/identities';
 import { log } from './src/log';
@@ -76,7 +78,7 @@ import {
   type Color,
   type Theme,
 } from './src/theme';
-import { dataUri, isDownloadable } from './src/media';
+import { dataUri, isDownloadable, mimeFromUrl, sniffMime, textMimeFromUrl } from './src/media';
 import { ago, getCached, pinCached, putCached } from './src/pageCache';
 import { saveDownload } from './src/downloads';
 import { siteRoot } from './src/siteColors';
@@ -166,7 +168,12 @@ function findText(line: Line, emojiLinkIcons = false): string {
     case 'heading':
     case 'list':
     case 'quote':
-      return line.text;
+      return line.fmt ? inlinePlainText(line.text, line.fmt) : line.text;
+    case 'table':
+      return [line.headers, ...line.rows]
+        .flat()
+        .map((c) => inlinePlainText(c, line.fmt))
+        .join(' ');
     case 'pre':
       return hasAnsi(line.text) ? '' : line.text;
     case 'link':
@@ -245,12 +252,24 @@ function linesFor(page: Page | null): Line[] {
     const { title, detail } = describeStatus(status, meta);
     return [{ kind: 'heading', level: 2, text: title }, ...(detail ? [{ kind: 'quote' as const, text: detail }] : [])];
   }
-  const mime = meta.toLowerCase();
+  const rawMime = meta.split(';')[0].trim().toLowerCase();
+  const mime =
+    rawMime === '' || rawMime === 'text/plain' || rawMime === 'application/octet-stream'
+      ? (textMimeFromUrl(page.url) ?? rawMime)
+      : rawMime;
   if (mime === GOPHER_MENU) return parseGopherMenu(body, page.url);
   if (mime === 'application/x-nex-directory') {
     return parseGemtext(body).map((line) => line.kind === 'link'
       ? { ...line, href: resolveUrl(line.url, page.url), gopher: true }
       : { kind: 'text', text: line.kind === 'text' ? line.text : line.kind === 'heading' || line.kind === 'list' || line.kind === 'quote' ? line.text : line.kind === 'pre' ? line.text : '', gopher: true });
+  }
+  if (mime.startsWith('text/scroll')) {
+    const info = formatScrollMeta(page.res.scrollMeta);
+    const parsed = parseScrolltext(body).map((l) => (l.kind === 'link' ? { ...l, href: resolveUrl(l.url, page.url) } : l));
+    return info ? [{ kind: 'notice', text: info }, ...parsed] : parsed;
+  }
+  if (mime === 'text/markdown' || mime === 'text/x-markdown') {
+    return parseMarkdown(body).map((l) => (l.kind === 'link' ? { ...l, href: resolveUrl(l.url, page.url) } : l));
   }
   if (mime === '' || mime.startsWith('text/gemini')) {
     const spartan = page.url.startsWith('spartan://');
@@ -323,9 +342,17 @@ function Browser({ home }: { home: string }) {
       .catch(() => {});
   }, []);
   const [media, setMedia] = useState<Record<string, MediaState>>({});
+  const mediaRef = useRef(media);
+  mediaRef.current = media;
   // Media loaded on this page, kept when a card is put away so reopening it is instant.
   // Cleared when the page changes.
   const mediaCache = useRef<Record<string, MediaState>>({});
+  const autoAttempted = useRef<Set<string>>(new Set());
+  const autoRetried = useRef<Set<string>>(new Set());
+  const autoQueue = useRef<string[]>([]);
+  const autoActive = useRef(0);
+  const autoGen = useRef(0);
+  const drainAutoRef = useRef<() => void>(() => {});
   const [viewer, setViewer] = useState<string | null>(null); // full-screen image
   const [open, setOpen] = useState(false);
   const [section, setSection] = useState<Section>('none');
@@ -461,6 +488,11 @@ function Browser({ home }: { home: string }) {
           setPage(next);
           setMedia({});
           mediaCache.current = {}; // a new page: its media start afresh
+          autoAttempted.current.clear();
+          autoRetried.current.clear();
+          autoQueue.current = [];
+          autoActive.current = 0;
+          autoGen.current++;
           lastY.set(next.restoreY ?? 0);
           pageFits.current = false;
           // Tab restores/focus switches re-show an existing page: keep the at-end state so
@@ -602,10 +634,20 @@ function Browser({ home }: { home: string }) {
               setSection('none');
             }
             const aliases = [...(from ?? []), url, ...(res.redirects ?? [])];
-            const mime = res.meta.toLowerCase();
-            if (mime === '' || mime.startsWith('text/gemini')) {
+            const rawMime = res.meta.split(';')[0].trim().toLowerCase();
+            const mime =
+              rawMime === '' || rawMime === 'text/plain'
+                ? (textMimeFromUrl(res.url) ?? rawMime)
+                : rawMime;
+            if (
+              mime === '' ||
+              mime.startsWith('text/gemini') ||
+              mime.startsWith('text/scroll') ||
+              mime === 'text/markdown' ||
+              mime === 'text/x-markdown'
+            ) {
               // The first heading names the page (a regex, rather than parsing the body twice).
-              const heading = /^#{1,3}[ \t]*(.+)$/m.exec(res.body)?.[1]?.trim();
+              const heading = /^#{1,5}[ \t]*(.+)$/m.exec(res.body)?.[1]?.trim();
               addVisit(res.url, heading || displayUrl(res.url).host, aliases);
             } else if (mime === GOPHER_MENU || mime.startsWith('text/')) {
               addVisit(res.url, displayUrl(res.url).host, aliases); // gopher menus, finger replies, plain text
@@ -640,7 +682,13 @@ function Browser({ home }: { home: string }) {
         const saved = await getCached(url);
         if (id !== reqId.current) return;
         if (saved) {
-          const res: GeminiResponse = { url: saved.url, status: saved.status, meta: saved.meta, body: saved.body };
+          const res: GeminiResponse = {
+            url: saved.url,
+            status: saved.status,
+            meta: saved.meta,
+            body: saved.body,
+            ...(saved.scrollMeta ? { scrollMeta: saved.scrollMeta } : {}),
+          };
           show({ id, url, state: 'done', res, cached: { at: saved.at, offline: true }, restoreY }, mode, instant);
         } else if (pageRef.current) {
           // keep the page, explain in a toast (the full error is one tap away)
@@ -717,34 +765,49 @@ function Browser({ home }: { home: string }) {
       });
   }, []);
 
-  /** Image and audio links: tap to preview / play in place, tap again to put away (as Lagrange does). */
-  const toggleMedia = useCallback(
-    async (url: string) => {
-      const current = media[url];
-      if (current?.state === 'loading') return;
-      if (current) {
-        setMedia(({ [url]: _, ...rest }) => rest); // put away; the data stays in mediaCache
-        return;
-      }
-      const cached = mediaCache.current[url];
-      if (cached) return setMedia((m) => ({ ...m, [url]: cached })); // opened before on this page
+  /** Fetch an image/audio/video link into the current page's media card state. */
+  const fetchAndStoreMedia = useCallback(
+    async (url: string, auto: boolean): Promise<number | undefined> => {
+      const targetPageId = pageRef.current?.id;
       const loaded = (state: MediaState) => {
+        if (pageRef.current?.id !== targetPageId) return;
         mediaCache.current[url] = state;
         setMedia((m) => ({ ...m, [url]: state }));
+      };
+      const clearLoading = () => {
+        if (pageRef.current?.id !== targetPageId) return;
+        setMedia(({ [url]: _, ...rest }) => rest);
       };
       setMedia((m) => ({ ...m, [url]: { state: 'loading' } }));
       try {
         // Bytes received so far drive the card's progress text (native transport only).
-        const onProgress = (bytes: number) =>
+        const onProgress = (bytes: number) => {
+          if (pageRef.current?.id !== targetPageId) return;
           setMedia((m) => (m[url]?.state === 'loading' ? { ...m, [url]: { state: 'loading', bytes } } : m));
+        };
         const res = await fetchMedia(url, clientCertFor, onProgress);
-        const mime = res.meta.toLowerCase();
+        if (pageRef.current?.id !== targetPageId) return;
+        if (auto && res.status === 44) {
+          clearLoading();
+          const wait = Number(res.meta);
+          return Number.isFinite(wait) && wait > 0 ? Math.min(5000, Math.max(1000, wait * 1000)) : 1500;
+        }
+        const rawMime = res.meta.split(';')[0].trim().toLowerCase();
+        const genericMime =
+          !rawMime || rawMime === 'application/octet-stream' || rawMime === 'binary/octet-stream';
+        const mime =
+          res.bodyBase64 && genericMime
+            ? sniffMime(res.bodyBase64, mimeFromUrl(url) ?? rawMime)
+            : rawMime;
         if (res.status >= 20 && res.status < 30 && res.bodyBase64 && mime.startsWith('image/')) {
-          loaded({ state: 'image', uri: dataUri(res.bodyBase64!, res.meta) });
+          loaded({ state: 'image', uri: dataUri(res.bodyBase64!, mime) });
         } else if (res.status >= 20 && res.status < 30 && res.bodyBase64 && mime.startsWith('audio/')) {
-          loaded({ state: 'audio', base64: res.bodyBase64!, mime: res.meta });
+          loaded({ state: 'audio', base64: res.bodyBase64!, mime, autoPlay: !auto });
         } else if (res.status >= 20 && res.status < 30 && res.bodyBase64 && mime.startsWith('video/')) {
-          loaded({ state: 'video', base64: res.bodyBase64!, mime: res.meta });
+          loaded({ state: 'video', base64: res.bodyBase64!, mime, autoPlay: !auto });
+        } else if (auto) {
+          // Never navigate away or open another app as a side effect of scrolling.
+          clearLoading();
         } else if (!isBrowsable(url)) {
           if (res.status >= 40) {
             const problem = describeStatus(res.status, res.meta);
@@ -753,16 +816,18 @@ function Browser({ home }: { home: string }) {
               [url]: { state: 'error', message: problem.detail ? `${problem.title}: ${problem.detail}` : problem.title },
             }));
           } else {
-            setMedia(({ [url]: _, ...rest }) => rest);
+            clearLoading();
             openExternal(url); // e.g. an https://...png link that returned HTML instead
           }
         } else {
-          setMedia(({ [url]: _, ...rest }) => rest);
+          clearLoading();
           load(url); // not media after all (or a request): handle it like any link
         }
       } catch (e: any) {
+        if (pageRef.current?.id !== targetPageId) return;
         if (e instanceof CertChanged) {
-          setMedia(({ [url]: _, ...rest }) => rest);
+          clearLoading();
+          if (auto) return; // don't interrupt reading with a trust prompt from a background scroll load
           const { host, known, fingerprint, expires } = e;
           setCertWarning({ host, known, fingerprint, expires, url });
           openSection('trust');
@@ -770,9 +835,65 @@ function Browser({ home }: { home: string }) {
         }
         setMedia((m) => ({ ...m, [url]: { state: 'error', message: String(e?.message ?? e) } }));
       }
+      return undefined;
     },
-    [media, clientCertFor, load, openSection, openExternal],
+    [clientCertFor, load, openSection, openExternal],
   );
+
+  // Limit concurrent auto-loads so pages with many images/videos don't trip capsule
+  // rate limits (44) or stall connections on Expo Go's dev bridge.
+  drainAutoRef.current = () => {
+    const gen = autoGen.current;
+    while (autoActive.current < 2 && autoQueue.current.length > 0) {
+      const nextUrl = autoQueue.current.shift()!;
+      if (mediaRef.current[nextUrl] || mediaCache.current[nextUrl]) continue;
+      autoActive.current++;
+      void fetchAndStoreMedia(nextUrl, true).then((retryDelayMs) => {
+        if (autoGen.current !== gen) return;
+        autoActive.current = Math.max(0, autoActive.current - 1);
+        if (retryDelayMs && !autoRetried.current.has(nextUrl)) {
+          autoRetried.current.add(nextUrl);
+          setTimeout(() => {
+            if (autoGen.current !== gen) return;
+            if (!mediaRef.current[nextUrl] && !mediaCache.current[nextUrl]) {
+              autoQueue.current.push(nextUrl);
+              drainAutoRef.current();
+            }
+          }, retryDelayMs);
+        }
+        drainAutoRef.current();
+      });
+    }
+  };
+
+  /** Image and audio links: tap to preview / play in place, tap again to put away (as Lagrange does). */
+  const toggleMedia = useCallback(
+    async (url: string) => {
+      const current = mediaRef.current[url];
+      if (current?.state === 'loading') return;
+      if (current) {
+        setMedia(({ [url]: _, ...rest }) => rest); // put away; the data stays in mediaCache
+        return;
+      }
+      const cached = mediaCache.current[url];
+      if (cached) {
+        const opened: MediaState =
+          cached.state === 'audio' || cached.state === 'video' ? { ...cached, autoPlay: true } : cached;
+        return setMedia((m) => ({ ...m, [url]: opened })); // opened before on this page
+      }
+      autoAttempted.current.add(url);
+      await fetchAndStoreMedia(url, false);
+    },
+    [fetchAndStoreMedia],
+  );
+
+  /** Auto-load a media card the first time it scrolls into view on this page. */
+  const autoLoadMedia = useCallback((url: string) => {
+    if (autoAttempted.current.has(url) || mediaRef.current[url] || mediaCache.current[url]) return;
+    autoAttempted.current.add(url);
+    autoQueue.current.push(url);
+    drainAutoRef.current();
+  }, []);
 
   const navigate = useCallback(
     (href: string) => {
@@ -1949,7 +2070,7 @@ function Browser({ home }: { home: string }) {
   const siteHome = useMemo<SiteHome | undefined>(() => {
     if (!page || isInternal(page.url)) return undefined;
     const scheme = parse(page.url).scheme;
-    if (!['gemini', 'gopher', 'gophers', 'spartan', 'nex', 'guppy'].includes(scheme)) return undefined;
+    if (!['gemini', 'gopher', 'gopher+', 'gophers', 'spartan', 'nex', 'guppy', 'scroll'].includes(scheme)) return undefined;
     const root = siteRoot(page.url);
     const current = visitKey(page.url) === visitKey(root);
     const rp = parse(root);
@@ -2481,6 +2602,7 @@ function Browser({ home }: { home: string }) {
                     visited={visited}
                     media={live ? media : NO_MEDIA}
                     onMedia={live ? toggleMedia : noop}
+                    onAutoMedia={live && settings.autoLoadMedia ? autoLoadMedia : undefined}
                     onView={live ? setViewer : noop}
                     onLink={live ? navigate : noop}
                     onInputRequest={live ? openProtocolInput : undefined}

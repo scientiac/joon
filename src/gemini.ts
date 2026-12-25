@@ -11,6 +11,7 @@ export type GeminiResponse = {
   body: string; // decoded text (text/* responses)
   bodyBase64?: string | null; // raw bytes for everything else (images, files)
   streamId?: string | null; // promoted live socket (adopt via streams.ts)
+  scrollMeta?: { author?: string; published?: string; modified?: string; udc?: number };
   redirects?: string[]; // intermediate URLs followed to reach `url`
 };
 
@@ -47,17 +48,23 @@ export async function bridgePost(
   payload: object,
 ): Promise<{ res: Response; text: string; endpoint: string }> {
   const endpoint = `${proxyBase()}${path}`;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 45000);
   let res: Response;
   try {
     res = await fetch(endpoint, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
+      signal: controller.signal,
     });
-  } catch (e) {
+    return { res, text: await res.text(), endpoint };
+  } catch (e: any) {
+    if (e?.name === 'AbortError') throw new Error('Timed out waiting for dev bridge.');
     throw new Error(`Can't reach dev bridge at ${endpoint}: ${String(e)}`);
+  } finally {
+    clearTimeout(timer);
   }
-  return { res, text: await res.text(), endpoint };
 }
 
 const RESTART_HINT =

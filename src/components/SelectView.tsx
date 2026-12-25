@@ -5,6 +5,7 @@ import GeminiSocket from '../../modules/gemini-socket';
 import { hasAnsi, parseAnsi, stripAnsi } from '../ansi';
 import { MONO, MONO_BOLD } from '../fonts';
 import type { Line } from '../gemtext';
+import { inlinePlainText } from '../inline';
 import { useBarOverride, type Theme } from '../theme';
 import { EmojiText, emojiTextLength } from './m3';
 
@@ -117,7 +118,13 @@ export function SelectView({
   );
 }
 
-const HEADINGS = { 1: [28, 36, '400'], 2: [22, 28, '500'], 3: [16, 24, '500'] } as const;
+const HEADINGS = {
+  1: [28, 36, '400'],
+  2: [22, 28, '500'],
+  3: [18, 24, '500'],
+  4: [16, 22, '600'],
+  5: [14, 20, '600'],
+} as const;
 
 function toSpans(
   lines: Line[],
@@ -140,6 +147,7 @@ function toSpans(
       case 'heading': {
         const [size, lh, weight] = HEADINGS[line.level];
         const prefix = i > 0 ? '\n' : '';
+        const text = line.fmt ? inlinePlainText(line.text, line.fmt) : line.text;
         out.push(
           <Text
             key={i}
@@ -147,19 +155,20 @@ function toSpans(
               fontSize: size * s,
               lineHeight: lh * s,
               fontWeight: weight,
-              color: line.level === 3 ? t.accent : t.fg,
+              color: line.level === 3 ? t.accent : line.level === 5 ? t.muted : t.fg,
             }}
           >
             {prefix}
-            <EmojiText text={line.text} monochrome={mono} />
+            <EmojiText text={text} monochrome={mono} />
             {'\n'}
           </Text>,
         );
-        cursor = mark(i, cursor + prefix.length, line.text) + 1;
+        cursor = mark(i, cursor + prefix.length, text) + 1;
         break;
       }
       case 'text': {
-        const body = hasAnsi(line.text) ? plainAnsi(line.text) : line.text;
+        const raw = hasAnsi(line.text) ? plainAnsi(line.text) : line.text;
+        const body = line.fmt && !hasAnsi(line.text) ? inlinePlainText(raw, line.fmt) : raw;
         out.push(
           <Text key={i}>
             <EmojiText text={body} monochrome={mono} />
@@ -169,25 +178,32 @@ function toSpans(
         cursor = mark(i, cursor, body) + 1;
         break;
       }
-      case 'list':
+      case 'list': {
+        const text = line.fmt ? inlinePlainText(line.text, line.fmt) : line.text;
+        const indent = line.depth ? '  '.repeat(line.depth) : '';
+        const bullet =
+          line.checked === true ? '☑  ' : line.checked === false ? '☐  ' : line.marker ? `${line.marker}  ` : '•  ';
         out.push(
           <Text key={i}>
-            <Text style={{ color: t.accent }}>{'•  '}</Text>
-            <EmojiText text={line.text} monochrome={mono} />
+            <Text style={{ color: t.accent }}>{`${indent}${bullet}`}</Text>
+            <EmojiText text={text} monochrome={mono} />
             {'\n'}
           </Text>,
         );
-        cursor = mark(i, cursor + 3, line.text) + 1;
+        cursor = mark(i, cursor + indent.length + bullet.length, text) + 1;
         break;
-      case 'quote':
+      }
+      case 'quote': {
+        const text = line.fmt ? inlinePlainText(line.text, line.fmt) : line.text;
         out.push(
           <Text key={i} style={{ color: t.muted, fontStyle: 'italic' }}>
-            <EmojiText text={line.text} monochrome={mono} />
+            <EmojiText text={text} monochrome={mono} />
             {'\n'}
           </Text>,
         );
-        cursor = mark(i, cursor, line.text) + 1;
+        cursor = mark(i, cursor, text) + 1;
         break;
+      }
       case 'link': {
         // the label only: a capsule that wrote link text meant that text
         const label = hasAnsi(line.label) ? stripAnsi(line.label) : line.label;
@@ -215,6 +231,23 @@ function toSpans(
         cursor = mark(i, cursor + 1, plain) + 2;
         break;
       }
+      case 'table': {
+        const text = [line.headers, ...line.rows]
+          .map((row) => row.map((c) => inlinePlainText(c, line.fmt)).join('  |  '))
+          .join('\n');
+        out.push(
+          <Text key={i} style={{ fontFamily: MONO, fontSize: 13 * s, lineHeight: 19 * s }}>
+            {text}
+            {'\n'}
+          </Text>,
+        );
+        cursor = mark(i, cursor, text) + 1;
+        break;
+      }
+      case 'hr':
+        out.push(<Text key={i}>{'\n'}</Text>);
+        cursor += 1;
+        break;
       case 'image':
       case 'audio':
       case 'file': {
