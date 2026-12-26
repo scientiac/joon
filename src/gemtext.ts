@@ -1,4 +1,4 @@
-import type { TextFormat } from './inline';
+import { inlinePlainText, type TextFormat } from './inline';
 
 export type Line =
   | { kind: 'text'; text: string; gopher?: boolean; fmt?: TextFormat; subtitle?: boolean }
@@ -67,6 +67,11 @@ function splitTableRow(row: string): string[] {
     const ch = s[i];
     if (ch === '\\' && s[i + 1] === '|') {
       cur += '|';
+      i++;
+      continue;
+    }
+    if (ch === '\\' && s[i + 1] === '`') {
+      cur += '\\`';
       i++;
       continue;
     }
@@ -252,8 +257,9 @@ export function parseMarkdown(src: string): Line[] {
     const resolved = resolveRefLinks(line);
     const standalone = /^!?\[([^\]]*)\]\(<?([^)\s>]+)>?(?:[ \t]+(?:"[^"]*"|'[^']*'))?\)[ \t]*$/.exec(resolved.trim());
     if (standalone) {
-      const [, label, url] = standalone;
-      out.push({ kind: 'link', url, label: label || url });
+      const [, rawLabel, url] = standalone;
+      const label = rawLabel ? inlinePlainText(rawLabel, 'md') : url;
+      out.push({ kind: 'link', url, label });
       continue;
     }
 
