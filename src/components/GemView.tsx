@@ -104,6 +104,79 @@ type Ctx = Pick<
   onImageReady?: (uri: string) => void;
 };
 
+type QuoteEntry = { line: Extract<Line, { kind: 'quote' }>; index: number };
+
+type DisplayItem =
+  | { kind: 'single'; line: Line; index: number }
+  | { kind: 'quoteGroup'; entries: QuoteEntry[] };
+
+type QuoteNode =
+  | { kind: 'line'; entry: QuoteEntry }
+  | { kind: 'blank'; key: number }
+  | { kind: 'group'; depth: number; children: QuoteNode[] };
+
+const MAX_QUOTE_DEPTH_INDENT = 5;
+
+function trimAndCollapseBlanks(nodes: QuoteNode[]): QuoteNode[] {
+  const out: QuoteNode[] = [];
+  for (const node of nodes) {
+    if (node.kind === 'blank') {
+      if (out.length === 0 || out[out.length - 1].kind === 'blank') continue;
+    }
+    out.push(node);
+  }
+  while (out.length > 0 && out[out.length - 1].kind === 'blank') out.pop();
+  return out;
+}
+
+/** Build a nested block tree from contiguous quote entries, collapsing blank separator lines. */
+function buildQuoteTree(entries: QuoteEntry[], level: number): QuoteNode[] {
+  const nodes: QuoteNode[] = [];
+  let i = 0;
+  while (i < entries.length) {
+    const entry = entries[i];
+    const depth = Math.max(1, entry.line.depth ?? 1);
+    if (depth > level) {
+      let j = i;
+      while (j < entries.length && Math.max(1, entries[j].line.depth ?? 1) > level) j++;
+      const children = buildQuoteTree(entries.slice(i, j), level + 1);
+      if (children.length > 0) nodes.push({ kind: 'group', depth: level + 1, children });
+      i = j;
+      continue;
+    }
+    if (entry.line.text.trim() === '') {
+      nodes.push({ kind: 'blank', key: entry.index });
+    } else {
+      nodes.push({ kind: 'line', entry });
+    }
+    i++;
+  }
+  return trimAndCollapseBlanks(nodes);
+}
+
+function groupLines(lines: Line[]): { displayItems: DisplayItem[]; lineToDisplay: number[] } {
+  const displayItems: DisplayItem[] = [];
+  const lineToDisplay = new Array<number>(lines.length);
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (line.kind === 'quote') {
+      const rowIndex = displayItems.length;
+      const entries: QuoteEntry[] = [];
+      while (i < lines.length && lines[i].kind === 'quote') {
+        lineToDisplay[i] = rowIndex;
+        entries.push({ line: lines[i] as Extract<Line, { kind: 'quote' }>, index: i });
+        i++;
+      }
+      i--;
+      displayItems.push({ kind: 'quoteGroup', entries });
+    } else {
+      lineToDisplay[i] = displayItems.length;
+      displayItems.push({ kind: 'single', line, index: i });
+    }
+  }
+  return { displayItems, lineToDisplay };
+}
+
 /** Renders a page. Nothing else on screen but the capsule. */
 export const GemView = memo(
   forwardRef<FlatList<Line> | null, Props>(function GemView(props, ref) {
@@ -234,9 +307,12 @@ export const GemView = memo(
       },
       [canRefresh, scrollY],
     );
-    const list = useAnimatedRef<FlatList<Line>>();
+    const list = useAnimatedRef<FlatList<DisplayItem>>();
     const vScroll = useRef<any>(null);
     const restored = useRef(!restoreY);
+    const { displayItems, lineToDisplay } = useMemo(() => groupLines(lines), [lines]);
+    const lineToDisplayRef = useRef(lineToDisplay);
+    lineToDisplayRef.current = lineToDisplay;
     // A page returning to a saved position stays invisible until it's scrolled
     // there, then fades in: no flash of the top of the page, no visible jump.
     const [ready, setReady] = useState(!restoreY);
@@ -246,7 +322,24 @@ export const GemView = memo(
     const [loadedImageUri, setLoadedImageUri] = useState<string | null>(null);
     const imageReady = !imageUri || loadedImageUri === imageUri;
     const onImageReady = useCallback((uri: string) => setLoadedImageUri(uri), []);
-    useImperativeHandle(ref, () => list.current as FlatList<Line>, [list]);
+    useImperativeHandle(
+      ref,
+      () =>
+        ({
+          scrollToOffset: (params: { offset: number; animated?: boolean }) => list.current?.scrollToOffset(params),
+          scrollToEnd: (params?: { animated?: boolean }) => list.current?.scrollToEnd(params),
+          scrollToIndex: (params: {
+            index: number;
+            animated?: boolean;
+            viewOffset?: number;
+            viewPosition?: number;
+          }) => {
+            const mapped = lineToDisplayRef.current[params.index] ?? params.index;
+            list.current?.scrollToIndex({ ...params, index: mapped });
+          },
+        }) as FlatList<Line>,
+      [list],
+    );
     // On a stream, end the viewport right above the navigator/input/keyboard so older
     // content clips at the top and the newest lines are never covered.
     const viewportOcclusionStyle = useAnimatedStyle(() => {
@@ -303,11 +396,11 @@ export const GemView = memo(
       for (const href of visibleMediaRef.current) fn(href);
     }, []);
     const onViewableItemsChanged = useRef(
-      ({ viewableItems }: { viewableItems: Array<{ item: Line }> }) => {
+      ({ viewableItems }: { viewableItems: Array<{ item: DisplayItem }> }) => {
         const next = new Set<string>();
         for (const v of viewableItems) {
-          if (v.item?.kind !== 'link') continue;
-          const href = v.item.href ?? v.item.url;
+          if (v.item?.kind !== 'single' || v.item.line.kind !== 'link') continue;
+          const href = v.item.line.href ?? v.item.line.url;
           if (mediaKindOf(href)) next.add(href);
         }
         visibleMediaRef.current = next;
@@ -327,7 +420,12 @@ export const GemView = memo(
     );
     const gopherPage = lines.length > 0 && lines.every((l) => (l as any).gopher || l.kind === 'notice');
     const renderItem = useCallback(
-      ({ item, index }: { item: Line; index: number }) => <GemLine line={item} index={index} ctx={ctx} />,
+      ({ item }: { item: DisplayItem }) =>
+        item.kind === 'quoteGroup' ? (
+          <QuoteBlock entries={item.entries} ctx={ctx} />
+        ) : (
+          <GemLine line={item.line} index={item.index} ctx={ctx} />
+        ),
       [ctx],
     );
 
@@ -406,10 +504,10 @@ export const GemView = memo(
       <Animated.View style={[styles.fill, { opacity: ready || showWhileRestoring ? 1 : 0 }, viewportOcclusionStyle]}>
         <Animated.FlatList
           ref={list as any}
-          data={lines}
+          data={displayItems}
           extraData={ctx}
           ListHeaderComponent={feedHeader}
-          keyExtractor={(_, i) => String(i)}
+          keyExtractor={(item) => (item.kind === 'quoteGroup' ? `q-${item.entries[0].index}` : String(item.index))}
           onScroll={onScroll}
           scrollEventThrottle={16}
           contentContainerStyle={[styles.content, contentStyle]}
@@ -625,14 +723,14 @@ function GopherRow({ line, index, ctx }: { line: Line; index: number; ctx: Ctx }
 
 const GemLine = memo(function GemLine({ line, index, ctx }: { line: Line; index: number; ctx: Ctx }) {
   const { t } = ctx;
-  const hi = (text: string, fmt?: TextFormat) =>
+  const s = t.scale;
+  const body: TextStyle = { color: t.fg, fontSize: 16 * s, lineHeight: 24 * s, letterSpacing: 0.15 };
+  const hi = (text: string, fmt?: TextFormat, fontSize: number = body.fontSize as number) =>
     fmt ? (
-      <RichText text={text} fmt={fmt} find={ctx.find} index={index} t={t} onLink={ctx.onLink} fontSize={body.fontSize as number} />
+      <RichText text={text} fmt={fmt} find={ctx.find} index={index} t={t} onLink={ctx.onLink} fontSize={fontSize} />
     ) : (
       <Highlight text={text} find={ctx.find} index={index} t={t} />
     );
-  const s = t.scale;
-  const body: TextStyle = { color: t.fg, fontSize: 16 * s, lineHeight: 24 * s, letterSpacing: 0.15 };
   switch (line.kind) {
     case 'heading': {
       const h = HEADINGS[line.level];
@@ -654,7 +752,7 @@ const GemLine = memo(function GemLine({ line, index, ctx }: { line: Line; index:
               {line.anchor}{'  '}
             </Text>
           )}
-          {hi(line.text, line.fmt)}
+          {hi(line.text, line.fmt, h.size * s)}
         </Text>
       );
       if (ctx.pageScheme === 'joon' && line.level === 1 && line.text.startsWith('Joonkiri')) {
@@ -693,16 +791,8 @@ const GemLine = memo(function GemLine({ line, index, ctx }: { line: Line; index:
         </View>
       );
     }
-    case 'quote': {
-      const depth = line.depth ?? 1;
-      return (
-        <View style={[styles.quote, { borderColor: t.accent, marginLeft: (depth - 1) * 12 }]}>
-          <Text onLongPress={() => ctx.onSelectText?.(index)} style={[body, { color: t.muted }]}>
-            {hi(line.text, line.fmt)}
-          </Text>
-        </View>
-      );
-    }
+    case 'quote':
+      return <QuoteBlock entries={[{ line, index }]} ctx={ctx} />;
     case 'hr':
       return <View style={[styles.hr, { backgroundColor: t.border }]} />;
     case 'table':
@@ -821,7 +911,7 @@ const GemLine = memo(function GemLine({ line, index, ctx }: { line: Line; index:
             onLongPress={() => ctx.onSelectText?.(index)}
             style={[body, { color: t.muted, fontSize: 17 * s, lineHeight: 24 * s, marginBottom: 4 }]}
           >
-            {hi(line.text, line.fmt)}
+            {hi(line.text, line.fmt, 17 * s)}
           </Text>
         );
       }
@@ -1032,6 +1122,95 @@ function gopherIcon(href: string): LinkIcon {
   }
 }
 
+/**
+ * Renders one or more consecutive quote lines in a quiet, Lagrange-inspired italic
+ * tonal card (no side bar), with collapsed blank-line breaks and inset nested cards.
+ */
+const QuoteBlock = memo(function QuoteBlock({ entries, ctx }: { entries: QuoteEntry[]; ctx: Ctx }) {
+  const { t } = ctx;
+  const s = t.scale;
+  const fontSize = 16 * s;
+  const body: TextStyle = {
+    color: t.muted,
+    fontSize,
+    lineHeight: 24 * s,
+    letterSpacing: 0.15,
+    fontStyle: 'italic',
+  };
+  const tree = useMemo(() => buildQuoteTree(entries, 1), [entries]);
+
+  if (tree.length === 0) return <View style={{ height: Math.round(6 * s) }} />;
+
+  const lineGap = Math.round(6 * s);
+  const groupGap = Math.round(8 * s);
+  const paraGap = Math.round(12 * s);
+
+  const renderNodes = (nodes: QuoteNode[]): React.ReactNode =>
+    nodes.map((node, i) => {
+      if (node.kind === 'blank') return <View key={`b-${node.key}`} style={{ height: paraGap }} />;
+      const prev = i > 0 ? nodes[i - 1] : undefined;
+      const gap = !prev || prev.kind === 'blank' ? 0 : prev.kind === 'group' || node.kind === 'group' ? groupGap : lineGap;
+      if (node.kind === 'group') {
+        const inset = node.depth <= MAX_QUOTE_DEPTH_INDENT;
+        return (
+          <View
+            key={`g-${node.depth}-${i}`}
+            style={[
+              inset && [styles.quoteNested, { borderColor: t.border }],
+              gap > 0 && { marginTop: gap },
+            ]}
+          >
+            {renderNodes(node.children)}
+          </View>
+        );
+      }
+      const { line, index } = node.entry;
+      return (
+        <Text
+          key={index}
+          onLongPress={() => ctx.onSelectText?.(index)}
+          style={[body, gap > 0 && { marginTop: gap }]}
+        >
+          {line.fmt ? (
+            <RichText
+              text={line.text}
+              fmt={line.fmt}
+              find={ctx.find}
+              index={index}
+              t={t}
+              onLink={ctx.onLink}
+              fontSize={fontSize}
+              italicBase
+            />
+          ) : (
+            <Highlight text={line.text} find={ctx.find} index={index} t={t} />
+          )}
+        </Text>
+      );
+    });
+
+  return (
+    <View style={[styles.quoteCard, { backgroundColor: t.chrome }]}>
+      <Text
+        accessible={false}
+        importantForAccessibility="no"
+        style={[
+          styles.quoteMark,
+          {
+            color: t.accent,
+            fontSize: Math.round(30 * s),
+            lineHeight: Math.round(28 * s),
+            marginTop: -Math.round(2 * s),
+          },
+        ]}
+      >
+        {'\u201C'}
+      </Text>
+      <View style={styles.quoteBody}>{renderNodes(tree)}</View>
+    </View>
+  );
+});
+
 /** Render Markdown or Scrolltext inline spans (code, bold, italic, strike, inline links). */
 function RichText({
   text,
@@ -1041,6 +1220,7 @@ function RichText({
   t,
   onLink,
   fontSize,
+  italicBase,
 }: {
   text: string;
   fmt: TextFormat;
@@ -1049,9 +1229,14 @@ function RichText({
   t: Theme;
   onLink: (href: string) => void;
   fontSize: number;
+  italicBase?: boolean;
 }) {
   const spans = useMemo(() => parseInline(text, fmt), [text, fmt]);
   const codeSize = Math.round(fontSize * 0.9);
+  const resolveItalic = (spanItalic?: boolean): 'italic' | 'normal' | undefined => {
+    if (italicBase) return spanItalic ? 'normal' : 'italic';
+    return spanItalic ? 'italic' : undefined;
+  };
   return (
     <>
       {spans.map((span, i) => {
@@ -1062,11 +1247,15 @@ function RichText({
               style={{
                 fontFamily: MONO,
                 fontSize: codeSize,
+                fontWeight: '400',
+                fontStyle: 'normal',
                 backgroundColor: t.surface,
                 color: t.fg,
               }}
             >
-              {` ${span.text} `}
+              {' '}
+              <Highlight text={span.text} find={find} index={index} t={t} />
+              {' '}
             </Text>
           );
         }
@@ -1078,7 +1267,7 @@ function RichText({
               style={{
                 color: t.accent,
                 fontWeight: span.bold ? '700' : '500',
-                fontStyle: span.italic ? 'italic' : undefined,
+                fontStyle: resolveItalic(span.italic),
                 textDecorationLine: span.strike ? 'line-through' : 'underline',
               }}
             >
@@ -1091,7 +1280,7 @@ function RichText({
             key={i}
             style={{
               fontWeight: span.bold ? '700' : undefined,
-              fontStyle: span.italic ? 'italic' : undefined,
+              fontStyle: resolveItalic(span.italic),
               textDecorationLine: span.strike ? 'line-through' : undefined,
             }}
           >
@@ -1277,7 +1466,35 @@ const styles = StyleSheet.create({
   audioHead: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   listRow: { flexDirection: 'row', gap: 10, paddingLeft: 4 },
   flex: { flex: 1 },
-  quote: { borderLeftWidth: 3, paddingLeft: 14, marginVertical: 6 },
+  quoteCard: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    alignSelf: 'flex-start',
+    maxWidth: '100%',
+    gap: 10,
+    borderRadius: 14,
+    paddingVertical: 12,
+    paddingLeft: 14,
+    paddingRight: 18,
+    marginVertical: 8,
+  },
+  quoteBody: {
+    flexShrink: 1,
+  },
+  quoteMark: {
+    fontFamily: 'serif',
+    fontWeight: '700',
+    opacity: 0.7,
+    includeFontPadding: false,
+  },
+  quoteNested: {
+    alignSelf: 'flex-start',
+    maxWidth: '100%',
+    borderRadius: 10,
+    borderWidth: StyleSheet.hairlineWidth,
+    paddingVertical: 8,
+    paddingHorizontal: 14,
+  },
   hr: { height: StyleSheet.hairlineWidth, marginVertical: 14 },
   tableWrap: { marginVertical: 10 },
   tableCard: { borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, overflow: 'hidden', minWidth: '100%' },

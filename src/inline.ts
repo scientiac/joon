@@ -274,50 +274,46 @@ function isScrollSymbol(ch: string | undefined): boolean {
   return !!ch && /[!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~]/.test(ch);
 }
 
+function findScrollCodeClose(src: string, start: number, tickLen: number): number {
+  let i = start;
+  while (i < src.length) {
+    if (tickLen === 1 && src[i] === '\\' && src[i + 1] === '`') {
+      i += 2;
+      continue;
+    }
+    if (src[i] === '`') {
+      let j = i;
+      while (j < src.length && src[j] === '`') j++;
+      if (j - i === tickLen) return i;
+      i = j;
+      continue;
+    }
+    i++;
+  }
+  return -1;
+}
+
+function unescapeScrollCode(raw: string): string {
+  return raw.replace(/\\`/g, '`');
+}
+
 /**
  * Scrolltext inline syntax: `*strong*`, `_emphasis_`, `` `code` ``.
  * Per the Scrolltext spec:
  * - Toggles must touch a non-whitespace character (incl. U+200B) that is not the same toggle.
- * - A toggle between two punctuation/symbol characters is not a toggle.
+ * - A toggle between two punctuation/symbol characters is not a toggle (for `*` and `_`).
  * - Backslash escapes only `*`, `_`, and `` ` ``.
- * - Inside inline code, `*` and `_` are literal.
- * - Unclosed toggles close automatically at the end of the line.
+ * - Inline code matches equal-length backtick runs (so `` `` `x` `` `` escapes backticks,
+ *   and symbols like `` `=>`. `` or `` (`*x*`) `` work cleanly). Inside code, `*` and `_` are literal.
+ * - Unclosed toggles fall through as literal text.
  */
 function parseScrollRange(src: string, out: InlineSpan[]) {
   let bold = false;
   let italic = false;
-  let inCode = false;
   let i = 0;
 
   while (i < src.length) {
     const ch = src[i];
-
-    // Inside inline code, only \` and closing ` are special.
-    if (inCode) {
-      if (ch === '\\' && src[i + 1] === '`') {
-        const last = out[out.length - 1];
-        if (last && last.kind === 'code') last.text += '`';
-        else out.push({ kind: 'code', text: '`' });
-        i += 2;
-        continue;
-      }
-      if (ch === '`') {
-        const prev = src[i - 1];
-        const next = src[i + 1];
-        const good = (c: string | undefined) => !isScrollWhitespace(c) && c !== '`';
-        const bothSymbols = isScrollSymbol(prev) && isScrollSymbol(next);
-        if (!bothSymbols && (good(prev) || good(next))) {
-          inCode = false;
-          i++;
-          continue;
-        }
-      }
-      const last = out[out.length - 1];
-      if (last && last.kind === 'code') last.text += ch;
-      else out.push({ kind: 'code', text: ch });
-      i++;
-      continue;
-    }
 
     if (ch === '\\' && i + 1 < src.length && /[*_`]/.test(src[i + 1])) {
       pushText(out, src[i + 1], { bold, italic });
@@ -325,20 +321,33 @@ function parseScrollRange(src: string, out: InlineSpan[]) {
       continue;
     }
 
-    if (ch === '*' || ch === '_' || ch === '`') {
+    // Inline code spans: match equal-length backtick runs (no symbol rejection so
+    // `=>`. or (`*bold*`) parse cleanly, and `` `inside` `` preserves inner backticks).
+    if (ch === '`') {
+      let j = i;
+      while (j < src.length && src[j] === '`') j++;
+      const tickLen = j - i;
+      const close = findScrollCodeClose(src, j, tickLen);
+      if (close > j) {
+        const raw = src.slice(j, close);
+        const text = tickLen === 1 ? unescapeScrollCode(raw) : normalizeCodeSpan(raw);
+        out.push({ kind: 'code', text });
+        i = close + tickLen;
+        continue;
+      }
+      pushText(out, src.slice(i, j), { bold, italic });
+      i = j;
+      continue;
+    }
+
+    if (ch === '*' || ch === '_') {
       const prev = src[i - 1];
       const next = src[i + 1];
       const good = (c: string | undefined) => !isScrollWhitespace(c) && c !== ch;
       const bothSymbols = isScrollSymbol(prev) && isScrollSymbol(next);
       if (!bothSymbols && (good(prev) || good(next))) {
-        if (ch === '`') {
-          inCode = true;
-          out.push({ kind: 'code', text: '' });
-        } else if (ch === '*') {
-          bold = !bold;
-        } else {
-          italic = !italic;
-        }
+        if (ch === '*') bold = !bold;
+        else italic = !italic;
         i++;
         continue;
       }

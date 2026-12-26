@@ -454,8 +454,7 @@ export function fetchScrollMetadata(
 // ---------- Scrolltext parser (used inside Scrolldocs and for text/scroll)
 
 function isEscapableScrollLine(rest: string): boolean {
-  const stars = /^\*+/.exec(rest)?.[0].length ?? 0;
-  if (stars >= 1 && stars <= 4) return true;
+  if (/^\*{1,4}[ \t]/.test(rest)) return true;
   const hashes = /^#+/.exec(rest)?.[0].length ?? 0;
   if (hashes >= 1 && hashes <= 5) return true;
   return (
