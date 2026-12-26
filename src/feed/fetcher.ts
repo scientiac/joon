@@ -8,7 +8,9 @@ import {
   getFeedCacheSnapshot,
   getFeedSources,
   hasFeedSource,
+  normalizeFeedKey,
   replaceFeedState,
+  replaceSource,
   upsertSource,
 } from './store';
 import type { FeedEntry, FeedFormat, FeedSource } from './types';
@@ -102,15 +104,19 @@ async function fetchOneSource(source: FeedSource, identityFor?: IdentityFor): Pr
     const raw = await fetchRawFeed(source.url, identityFor);
     const format: FeedFormat = detectFeedFormat(raw.mime, raw.body) ?? source.format;
     const parsed = parseFeed(format, raw.body, source.url);
+    const title = source.customTitle ? source.title : (parsed.title || source.title);
+    const entries = source.customTitle
+      ? parsed.entries.map((entry) => ({ ...entry, sourceTitle: title }))
+      : parsed.entries;
     return {
       source: {
         ...source,
-        title: parsed.title || source.title,
+        title,
         format,
         lastFetched: Date.now(),
         lastError: undefined,
       },
-      entries: parsed.entries,
+      entries,
     };
   } catch (e: any) {
     const msg = String(e?.message ?? e);
@@ -122,6 +128,69 @@ async function fetchOneSource(source: FeedSource, identityFor?: IdentityFor): Pr
         lastError: msg,
       },
     };
+  }
+}
+
+export type EditFeedResult =
+  | { ok: true; source: FeedSource; unchanged?: boolean }
+  | { ok: false; error: string };
+
+/**
+ * Update an existing feed source's URL in place, keeping its position and custom
+ * title if set. Leaves the original source untouched on failure or duplicate URL.
+ */
+export async function editFeedSourceUrl(
+  oldUrl: string,
+  newUrl: string,
+  identityFor?: IdentityFor,
+): Promise<EditFeedResult> {
+  const cleanOld = oldUrl.trim().replace(/#.*$/, '');
+  const cleanNew = newUrl.trim().replace(/#.*$/, '');
+  if (!cleanNew) return { ok: false, error: 'Missing feed address.' };
+  await ensureFeedStoreLoaded();
+
+  const current = getFeedSources();
+  const oldKey = normalizeFeedKey(cleanOld);
+  const existing = current.find((s) => normalizeFeedKey(s.url) === oldKey);
+  if (!existing) return { ok: false, error: 'Source not found.' };
+
+  const newKey = normalizeFeedKey(cleanNew);
+  if (newKey === oldKey) return { ok: true, source: existing, unchanged: true };
+  if (current.some((s) => normalizeFeedKey(s.url) !== oldKey && normalizeFeedKey(s.url) === newKey)) {
+    return { ok: false, error: 'Another source already uses that address.' };
+  }
+
+  try {
+    const raw = await fetchRawFeed(cleanNew, identityFor);
+    const resolvedKey = normalizeFeedKey(raw.url);
+    if (current.some((s) => normalizeFeedKey(s.url) !== oldKey && normalizeFeedKey(s.url) === resolvedKey)) {
+      return { ok: false, error: 'Another source already uses that address.' };
+    }
+    const format = detectFeedFormat(raw.mime, raw.body);
+    if (!format) {
+      log.info(`editFeedSourceUrl: unrecognised format for ${cleanNew} (${raw.mime || 'no mime'})`);
+      return { ok: false, error: "This page isn't a recognised feed." };
+    }
+    const parsed = parseFeed(format, raw.body, raw.url);
+    const title = existing.customTitle ? existing.title : (parsed.title || existing.title);
+    const entries = existing.customTitle
+      ? parsed.entries.map((entry) => ({ ...entry, sourceTitle: title }))
+      : parsed.entries;
+    const nextSource: FeedSource = {
+      ...existing,
+      url: raw.url,
+      title,
+      format,
+      lastFetched: Date.now(),
+      lastError: undefined,
+    };
+    const ok = await replaceSource(existing.url, nextSource, entries);
+    if (!ok) return { ok: false, error: 'Source not found.' };
+    return { ok: true, source: nextSource };
+  } catch (e: any) {
+    const msg = String(e?.message ?? e);
+    log.info(`editFeedSourceUrl failed (handled): ${cleanNew}: ${msg}`);
+    return { ok: false, error: msg };
   }
 }
 

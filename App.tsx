@@ -45,7 +45,7 @@ import type { InputRequest } from './src/components/sections/InputSection';
 import type { TabInfo } from './src/components/sections/TabsSection';
 import type { CertWarning } from './src/components/sections/TrustSection';
 import { hasAnsi } from './src/ansi';
-import { useBookmarks } from './src/bookmarks';
+import { useBookmarks, type Bookmark } from './src/bookmarks';
 import { fetchAny, fetchMedia, GOPHER_MENU, isBrowsable, parseGopherMenu } from './src/protocols';
 import { parseMisfinTarget, sendMisfin } from './src/protocols/misfin';
 import { formatScrollMeta, parseScrollmenu, parseScrolltext } from './src/protocols/scroll';
@@ -65,7 +65,8 @@ import {
 } from './src/streams';
 import { parseGemtext, parseMarkdown, type Line } from './src/gemtext';
 import { inlinePlainText } from './src/inline';
-import { useHistory } from './src/history';
+import { useHistory, type Visit } from './src/history';
+import { renderBookmarksLines, renderHistoryLines } from './src/internalPages';
 import { IdentitiesProvider, useIdentities } from './src/identities';
 import { log } from './src/log';
 import { SettingsProvider, useSettings } from './src/settings';
@@ -86,14 +87,46 @@ import { saveDownload } from './src/downloads';
 import { siteRoot } from './src/siteColors';
 import {
   addToFeed,
+  editFeedSourceUrl,
   hasStaleFeeds,
   refreshFeeds,
 } from './src/feed/fetcher';
 import { isFeedPage } from './src/feed/parsers';
 import { renderFeedLines } from './src/feed/render';
-import { ensureFeedStoreLoaded, hasFeedSource, removeSource, useFeedVersion } from './src/feed/store';
-import { FEED_URL, isFeedManageUrl, isFeedUrl, parseFeedAddUrl, parseFeedRemoveUrl } from './src/feed/url';
-import { displayUrl, fileName, format, isInternal, parse, visitKey, WELCOME_URL, withoutQuery } from './src/url';
+import {
+  ensureFeedStoreLoaded,
+  getFeedSources,
+  hasFeedSource,
+  normalizeFeedKey,
+  removeSource,
+  renameSource,
+  restoreSource,
+  useFeedVersion,
+} from './src/feed/store';
+import {
+  FEED_URL,
+  feedEditUrl,
+  feedRenameUrl,
+  isFeedManageUrl,
+  isFeedUrl,
+  parseFeedAddUrl,
+  parseFeedEditUrl,
+  parseFeedRemoveUrl,
+  parseFeedRenameUrl,
+} from './src/feed/url';
+import {
+  displayUrl,
+  fileName,
+  format,
+  isBookmarksUrl,
+  isHistoryClearUrl,
+  isHistoryUrl,
+  isInternal,
+  parse,
+  visitKey,
+  WELCOME_URL,
+  withoutQuery,
+} from './src/url';
 import {
   companionGeminiUrl,
   defaultTitanMime,
@@ -252,7 +285,8 @@ const isGenericMime = (mime: string) =>
 
 /** Raw protocol source for copy/select mode (undefined falls back to rendered lines). */
 function sourceFor(page: Page | null): string | undefined {
-  if (!page || isInternal(page.url) || isFeedUrl(page.url)) return undefined;
+  if (!page || isInternal(page.url) || isFeedUrl(page.url) || isHistoryUrl(page.url) || isBookmarksUrl(page.url))
+    return undefined;
   if (page.stream) return streamOf(page.stream)?.text ?? (page.state === 'done' ? page.res.body : undefined);
   if (page.state !== 'done' || page.res.status >= 40) return undefined;
   const { meta, body, bodyBase64 } = page.res;
@@ -292,14 +326,18 @@ function selectNeedle(line: Line | undefined): string | undefined {
   }
 }
 
-function linesFor(page: Page | null): Line[] {
+type LocalPageData = { visits: Visit[]; bookmarks: Bookmark[] };
+
+function linesFor(page: Page | null, local?: LocalPageData): Line[] {
   if (!page) return [];
   if (isInternal(page.url)) return [{ kind: 'welcome' }];
   if (isFeedUrl(page.url)) return renderFeedLines(page.url);
+  if (isHistoryUrl(page.url)) return renderHistoryLines(local?.visits ?? []);
+  if (isBookmarksUrl(page.url)) return renderBookmarksLines(local?.bookmarks ?? []);
   if (page.cached) {
     const { cached, ...rest } = page;
     const note = `${cached.offline ? 'Offline copy' : 'Saved copy'} · ${ago(cached.at)} · pull to refresh`;
-    return [{ kind: 'notice', text: note }, ...linesFor(rest)];
+    return [{ kind: 'notice', text: note }, ...linesFor(rest, local)];
   }
   if (page.stream) return streamLines(page);
   if (page.state === 'error') {
@@ -632,11 +670,88 @@ function Browser({ home }: { home: string }) {
         return;
       }
       const id = ++reqId.current;
+      if (isHistoryUrl(url) || isBookmarksUrl(url)) {
+        if (isHistoryClearUrl(url)) {
+          clearVisits();
+          setToast({
+            id: Date.now(),
+            url,
+            kind: 'info',
+            icon: 'trash-outline',
+            title: 'History cleared',
+            retry: false,
+          });
+          setRefreshing(false);
+          return;
+        }
+        loadingUrlRef.current = null;
+        setLoadingUrl(null);
+        setInput(null);
+        setCertRequest(null);
+        const res: GeminiResponse = { url, status: 20, meta: 'text/x-joon', body: '' };
+        show({ id, url, state: 'done', res, restoreY }, mode, instant);
+        setRefreshing(false);
+        return;
+      }
       if (isFeedUrl(url)) {
         const addTarget = parseFeedAddUrl(url);
         if (addTarget !== null) {
           const normalized = normalizeUrl(addTarget);
           if (normalized) addToFeedRef.current(normalized);
+          setRefreshing(false);
+          return;
+        }
+        const renameTarget = parseFeedRenameUrl(url);
+        if (renameTarget && renameTarget.value !== undefined) {
+          const updated = await renameSource(renameTarget.url, renameTarget.value);
+          setToast({
+            id: Date.now(),
+            url: renameTarget.url,
+            kind: 'info',
+            icon: updated ? 'checkmark-circle-outline' : 'alert-circle-outline',
+            title: updated ? 'Renamed source' : 'Source not found',
+            ...(updated ? { detail: updated.title } : {}),
+            retry: false,
+          });
+          setRefreshing(false);
+          return;
+        }
+        const editTarget = parseFeedEditUrl(url);
+        if (editTarget && editTarget.value !== undefined) {
+          const normalized = normalizeUrl(editTarget.value);
+          if (!normalized) {
+            setToast({
+              id: Date.now(),
+              url: editTarget.url,
+              kind: 'error',
+              title: "Couldn't update feed",
+              detail: 'Enter a valid feed address.',
+              retry: false,
+            });
+            setRefreshing(false);
+            return;
+          }
+          const result = await editFeedSourceUrl(editTarget.url, normalized, clientCertFor);
+          if (result.ok) {
+            setToast({
+              id: Date.now(),
+              url: result.source.url,
+              kind: 'info',
+              icon: 'checkmark-circle-outline',
+              title: result.unchanged ? 'Feed URL unchanged' : 'Updated feed URL',
+              detail: result.source.title,
+              retry: false,
+            });
+          } else {
+            setToast({
+              id: Date.now(),
+              url: normalized,
+              title: "Couldn't update feed",
+              detail: result.error,
+              full: `${normalized}\n${result.error}`,
+              retry: false,
+            });
+          }
           setRefreshing(false);
           return;
         }
@@ -646,9 +761,20 @@ function Browser({ home }: { home: string }) {
           setToast({
             id: Date.now(),
             url: removeTarget,
-            kind: 'info',
-            icon: 'checkmark-circle-outline',
+            kind: removed ? 'offer' : 'info',
+            icon: removed ? 'trash-outline' : 'alert-circle-outline',
             title: removed ? 'Removed from feed' : 'Source not found',
+            ...(removed
+              ? {
+                  detail: removed.source.title,
+                  action: {
+                    label: 'Undo',
+                    onPress: () => {
+                      void restoreSource(removed);
+                    },
+                  },
+                }
+              : {}),
             retry: false,
           });
           setRefreshing(false);
@@ -866,7 +992,7 @@ function Browser({ home }: { home: string }) {
         setRefreshing(false);
       }
     },
-    [clientCertFor, show, openSection, addVisit],
+    [clientCertFor, show, openSection, addVisit, clearVisits],
   );
 
   const pageUrl = page?.url ?? home;
@@ -1096,7 +1222,7 @@ function Browser({ home }: { home: string }) {
         openMisfinRef.current(target);
         return;
       }
-      if (isFeedUrl(target)) {
+      if (isFeedUrl(target) || isHistoryUrl(target) || isBookmarksUrl(target)) {
         collapseThen(() => load(target));
         return;
       }
@@ -1110,6 +1236,18 @@ function Browser({ home }: { home: string }) {
 
   const openProtocolInput = useCallback(
     (url: string, prompt: string) => {
+      const renameTarget = parseFeedRenameUrl(url);
+      if (renameTarget) {
+        const key = normalizeFeedKey(renameTarget.url);
+        const src = getFeedSources().find((s) => normalizeFeedKey(s.url) === key);
+        if (src) draftsRef.current.set(url, src.title);
+      }
+      const editTarget = parseFeedEditUrl(url);
+      if (editTarget) {
+        const key = normalizeFeedKey(editTarget.url);
+        const src = getFeedSources().find((s) => normalizeFeedKey(s.url) === key);
+        if (src) draftsRef.current.set(url, src.url);
+      }
       setInput({ url, status: 10, meta: prompt });
       openSection('input');
     },
@@ -1477,21 +1615,40 @@ function Browser({ home }: { home: string }) {
     return () => sub.remove();
   }, []);
 
+  const localPages = useMemo<LocalPageData>(
+    () => ({ visits, bookmarks: bookmarks.items }),
+    [visits, bookmarks.items],
+  );
+  const pageIsLocal = !!page && (isHistoryUrl(page.url) || isBookmarksUrl(page.url));
+  const outgoingIsLocal = !!outgoing && (isHistoryUrl(outgoing.url) || isBookmarksUrl(outgoing.url));
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const lines = useMemo(() => linesFor(page), [page, page?.stream && streamVersion, feedVersion]);
+  const lines = useMemo(
+    () => linesFor(page, localPages),
+    [page, page?.stream && streamVersion, feedVersion, pageIsLocal && localPages],
+  );
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const pageSource = useMemo(() => sourceFor(page), [page, page?.stream && streamVersion]);
   const linesRef = useRef<Line[]>(lines);
   linesRef.current = lines;
   const feedChip = useMemo(() => {
-    if (!page || page.state !== 'done' || page.stream || isInternal(page.url) || isFeedUrl(page.url)) return undefined;
+    if (
+      !page ||
+      page.state !== 'done' ||
+      page.stream ||
+      isInternal(page.url) ||
+      isFeedUrl(page.url) ||
+      isHistoryUrl(page.url) ||
+      isBookmarksUrl(page.url)
+    )
+      return undefined;
     if (page.res.status < 20 || page.res.status >= 30) return undefined;
     if (!isFeedPage(page.url, page.res.meta, page.res.body, page.res.bodyBase64 ?? undefined)) return undefined;
     return { url: page.url, added: hasFeedSource(page.url) };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [page, feedVersion]);
   useEffect(() => setSelectAt(null), [page?.id]); // a new page ends select mode
-  const outgoingLines = useMemo(() => linesFor(outgoing), [outgoing]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const outgoingLines = useMemo(() => linesFor(outgoing, localPages), [outgoing, outgoingIsLocal && localPages]);
 
   // The empty page opens with the navigator expanded (identity · address · settings),
   // nothing focused, so you can choose what to do: new tabs, first launch, or however
@@ -1525,6 +1682,8 @@ function Browser({ home }: { home: string }) {
   const pageTitle = useMemo(() => {
     if (isInternal(pageUrl)) return 'New tab';
     if (isFeedUrl(pageUrl)) return isFeedManageUrl(pageUrl) ? 'Joonkiri sources' : 'Joonkiri';
+    if (isHistoryUrl(pageUrl)) return 'History';
+    if (isBookmarksUrl(pageUrl)) return 'Bookmarks';
     const heading = lines.find((l) => l.kind === 'heading');
     return heading?.kind === 'heading' ? heading.text : displayUrl(pageUrl).host;
   }, [lines, pageUrl]);
@@ -2073,7 +2232,7 @@ function Browser({ home }: { home: string }) {
       setNeighbourPages((m) => (m[url] ? m : { ...m, [url]: found }));
       return found;
     }
-    if (isInternal(url)) {
+    if (isInternal(url) || isHistoryUrl(url) || isBookmarksUrl(url)) {
       const found: Page = { id: -1, url, state: 'done', res: { url, status: 20, meta: 'text/x-joon', body: '' } };
       setNeighbourPages((m) => (m[url] ? m : { ...m, [url]: found }));
       return found;
@@ -2421,8 +2580,20 @@ function Browser({ home }: { home: string }) {
     async (text: string, isPinned: boolean): Promise<boolean> => {
       const req = inputRef.current;
       if (!req) return false;
+      const renameTarget = parseFeedRenameUrl(req.url);
+      if (renameTarget) {
+        draftsRef.current.delete(req.url);
+        collapseThen(() => load(feedRenameUrl(renameTarget.url, text)));
+        return true;
+      }
+      const editTarget = parseFeedEditUrl(req.url);
+      if (editTarget) {
+        draftsRef.current.delete(req.url);
+        collapseThen(() => load(feedEditUrl(editTarget.url, text)));
+        return true;
+      }
       const url = `${withoutQuery(req.url)}?${encodeURIComponent(text)}`;
-      if (!isPinned || req.status === 11) {
+      if (!isPinned || req.status === 11 || req.url.startsWith('joon://')) {
         draftsRef.current.delete(req.url);
         pendingReloadRef.current = false;
         setPendingReload(false);
@@ -2808,8 +2979,12 @@ function Browser({ home }: { home: string }) {
   const themeForUrl = useThemeFor();
   const idlePage = otherTab ? (otherTab.page ?? neighbourPages[otherTab.url]) : undefined;
   const idleTheme = useMemo(() => (otherTab ? themeForUrl(otherTab.url) : t), [otherTab, themeForUrl, t]);
+  const idleIsLocal = !!idlePage && (isHistoryUrl(idlePage.url) || isBookmarksUrl(idlePage.url));
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const idleLines = useMemo(() => linesFor(idlePage ?? null), [idlePage, idlePage?.stream && streamVersion]);
+  const idleLines = useMemo(
+    () => linesFor(idlePage ?? null, localPages),
+    [idlePage, idlePage?.stream && streamVersion, idleIsLocal && localPages],
+  );
   const idleY = useSharedValue(0);
   useEffect(() => {
     if (otherTab) idleY.set(otherTab.scrollY);
@@ -2949,6 +3124,7 @@ function Browser({ home }: { home: string }) {
               width={screenW}
               transitionBg={t.bg}
               visited={visited}
+              localPages={localPages}
               contentStyle={contentStyle}
             />
           )}
@@ -2963,6 +3139,7 @@ function Browser({ home }: { home: string }) {
               width={screenW}
               transitionBg={t.bg}
               visited={visited}
+              localPages={localPages}
               contentStyle={contentStyle}
             />
           )}
@@ -3167,6 +3344,7 @@ const Neighbour = memo(function Neighbour({
   width,
   transitionBg,
   visited,
+  localPages,
   contentStyle,
 }: {
   info: TabInfo;
@@ -3177,13 +3355,18 @@ const Neighbour = memo(function Neighbour({
   width: number;
   transitionBg: Color;
   visited: Set<string>;
+  localPages: LocalPageData;
   contentStyle: object;
 }) {
   const themeFor = useThemeFor();
   const nt = useMemo(() => themeFor(info.url), [themeFor, info.url]); // stable: no needless re-renders
   const streamVersion = useStreamVersion();
+  const isLocal = !!page && (isHistoryUrl(page.url) || isBookmarksUrl(page.url));
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const lines = useMemo(() => linesFor(page ?? null), [page, page?.stream && streamVersion]);
+  const lines = useMemo(
+    () => linesFor(page ?? null, localPages),
+    [page, page?.stream && streamVersion, isLocal && localPages],
+  );
   // Shown only while the strip moves. At rest it waits off-screen anyway, but on rotation
   // the screen widens before `width` updates, and for a moment it sat in view: a flash.
   const style = useAnimatedStyle(() => ({

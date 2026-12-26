@@ -2,7 +2,7 @@ import type { Line } from '../gemtext';
 import { displayUrl } from '../url';
 import { getFeedEntries, getFeedSources } from './store';
 import type { FeedEntry } from './types';
-import { FEED_ADD_URL, FEED_MANAGE_URL, FEED_URL, feedRemoveUrl, isFeedManageUrl } from './url';
+import { FEED_ADD_URL, FEED_MANAGE_URL, FEED_URL, feedEditUrl, feedRemoveUrl, feedRenameUrl, isFeedManageUrl } from './url';
 
 /**
  * Render `joon://feed` (pure chronological gemfeed matching gemini://nytpu.com/feed.gmi)
@@ -57,30 +57,31 @@ function renderTimelineLines(): Line[] {
 
 function renderManageLines(): Line[] {
   const sources = getFeedSources();
-  const lines: Line[] = [{ kind: 'heading', level: 1, text: 'Joonkiri sources' }];
+  const lines: Line[] = [
+    { kind: 'heading', level: 1, text: 'Joonkiri sources' },
+    { kind: 'link', url: FEED_ADD_URL, href: FEED_ADD_URL, label: 'Add feed URL', input: true },
+    { kind: 'link', url: FEED_URL, href: FEED_URL, label: 'Back to Joonkiri' },
+  ];
 
   if (sources.length === 0) {
     lines.push({ kind: 'text', text: 'No feeds yet.' });
   } else {
-    lines.push({ kind: 'heading', level: 2, text: 'Sources' });
     for (const src of sources) {
       const { host, path } = displayUrl(src.url);
       const where = `${host}${path}`;
-      const href = feedRemoveUrl(src.url);
-      lines.push({
-        kind: 'link',
-        url: href,
-        href,
-        label: `Remove · ${src.title}`,
-        meta: `${src.format} · ${where}`,
-      });
+      lines.push({ kind: 'heading', level: 3, text: src.title });
+      lines.push({ kind: 'text', text: `${src.format} · ${where}` });
       if (src.lastError) {
         lines.push({ kind: 'quote', text: src.lastError });
       }
+      const renameHref = feedRenameUrl(src.url);
+      const editHref = feedEditUrl(src.url);
+      const removeHref = feedRemoveUrl(src.url);
+      lines.push({ kind: 'link', url: renameHref, href: renameHref, label: 'Rename', input: true });
+      lines.push({ kind: 'link', url: editHref, href: editHref, label: 'Edit URL', input: true });
+      lines.push({ kind: 'link', url: removeHref, href: removeHref, label: 'Delete' });
     }
   }
 
-  lines.push({ kind: 'link', url: FEED_ADD_URL, href: FEED_ADD_URL, label: 'Add feed URL', input: true });
-  lines.push({ kind: 'link', url: FEED_URL, href: FEED_URL, label: 'Back to Joonkiri' });
   return lines;
 }

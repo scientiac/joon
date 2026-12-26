@@ -67,7 +67,7 @@ export function InputSection({
   // The answer travels in the URL, which Gemini caps at 1024 bytes.
   const scheme = parse(request.url).scheme;
   const remaining =
-    scheme === 'spartan'
+    scheme === 'spartan' || scheme === 'joon'
       ? Number.POSITIVE_INFINITY
       : (scheme === 'guppy' ? 2046 : MAX_URL_BYTES) -
         utf8Length(`${withoutQuery(request.url)}?${encodeURIComponent(text)}`);

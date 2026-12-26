@@ -3,6 +3,8 @@ export type FeedFormat = 'gemini' | 'atom' | 'rss' | 'json';
 export type FeedSource = {
   url: string;
   title: string;
+  /** True after the user manually renames the source so refreshes keep their label. */
+  customTitle?: boolean;
   format: FeedFormat;
   addedAt: number;
   lastFetched?: number;

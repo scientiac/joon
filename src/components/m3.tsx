@@ -311,6 +311,9 @@ const EMOJI_RE = new RegExp(EMOJI_SEQ, 'gu');
 const LEADING_EMOJI_RE = new RegExp(`^\\s*(${EMOJI_SEQ})\\s*`, 'u');
 
 const EMOJI_STYLE = { fontFamily: EMOJI, fontWeight: '400' as const };
+// Skip ASCII, box drawing (2500–257F), block elements (2580–259F), and braille (2800–28FF)
+// so ANSI art bypasses EMOJI_RE while geometric-shape pictographs (25A0+) still match.
+const MAYBE_EMOJI_RE = /[^\x00-\x7F\u2500-\u259F\u2800-\u28FF]/;
 
 /**
  * If `label` starts with an emoji followed by non-empty text, split it into
@@ -324,12 +327,11 @@ export function splitLeadingEmoji(label: string): { emoji: string; rest: string 
 }
 
 /**
- * Renders `text` with emoji runs styled in Google's monochrome Noto Emoji when `monochrome` is on.
- * Strips U+FE0E/U+FE0F because NotoEmoji_400Regular only declares U+FE0E for a subset of glyphs
- * and omits U+FE0F from its cmap format 14 table, which causes Android to fall back to NotoColorEmoji.
+ * Plain helper returning `text` (or mixed string/Text nodes when `monochrome` is on
+ * and emojis are present). Fast-paths pure ASCII so ANSI art avoids fiber and regex overhead.
  */
-export function EmojiText({ text, monochrome }: { text: string; monochrome: boolean }) {
-  if (!monochrome) return <>{text}</>;
+export function emojiChildren(text: string, monochrome: boolean): ReactNode {
+  if (!monochrome || !MAYBE_EMOJI_RE.test(text)) return text;
   const parts: ReactNode[] = [];
   let from = 0;
   EMOJI_RE.lastIndex = 0;
@@ -342,9 +344,18 @@ export function EmojiText({ text, monochrome }: { text: string; monochrome: bool
     );
     from = m.index + m[0].length;
   }
-  if (!parts.length) return <>{text}</>;
+  if (!parts.length) return text;
   if (from < text.length) parts.push(text.slice(from));
-  return <>{parts}</>;
+  return parts;
+}
+
+/**
+ * Renders `text` with emoji runs styled in Google's monochrome Noto Emoji when `monochrome` is on.
+ * Strips U+FE0E/U+FE0F because NotoEmoji_400Regular only declares U+FE0E for a subset of glyphs
+ * and omits U+FE0F from its cmap format 14 table, which causes Android to fall back to NotoColorEmoji.
+ */
+export function EmojiText({ text, monochrome }: { text: string; monochrome: boolean }) {
+  return <>{emojiChildren(text, monochrome)}</>;
 }
 
 /** UTF-16 length of `text` as rendered by `EmojiText` (accounts for stripped FE0E/FE0F). */
