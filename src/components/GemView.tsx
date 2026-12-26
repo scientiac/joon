@@ -3,6 +3,8 @@ import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { forwardRef, memo, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import {
   Image,
+  PixelRatio,
+  Platform,
   Pressable,
   RefreshControl,
   StyleSheet,
@@ -29,7 +31,7 @@ import Animated, {
   type SharedValue,
 } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
-import { hasAnsi, parseAnsi, stripAnsi } from '../ansi';
+import { hasAnsi, isEmptyAnsiStyle, parseAnsi, parseAnsiBlock, stripAnsi, type AnsiSpan, type AnsiStyle } from '../ansi';
 import { MONO, MONO_BOLD } from '../fonts';
 import type { Line } from '../gemtext';
 import { parseInline, type TextFormat } from '../inline';
@@ -38,7 +40,7 @@ import { mediaKindOf } from '../media';
 import { FireflyIcon } from '../feed/FireflyIcon';
 import { isFeedPayload } from '../feed/parsers';
 import { displayUrl, fileName, visitKey } from '../url';
-import { Button, EmojiText, splitLeadingEmoji } from './m3';
+import { Button, emojiChildren, EmojiText, splitLeadingEmoji } from './m3';
 import { AudioPlayerView, FittedImage, MediaCard, VideoPlayerView, type MediaState } from './media';
 
 export type FileLine = Extract<Line, { kind: 'file' }>;
@@ -419,6 +421,11 @@ export const GemView = memo(
       [t, pageHost, pageScheme, tabSwipeGesture, visited, media, onMedia, onView, onLink, onInputRequest, onLinkMenu, onSaveFile, onAddToFeed, find, onSelectText, onImageReady],
     );
     const gopherPage = lines.length > 0 && lines.every((l) => (l as any).gopher || l.kind === 'notice');
+    // Keep ANSI art mounted across long scrolls so returning to it never remounts and hitches mid-fling.
+    const hasAnsiArt = useMemo(
+      () => lines.some((l) => l.kind === 'pre' && hasAnsi(l.text)),
+      [lines],
+    );
     const renderItem = useCallback(
       ({ item }: { item: DisplayItem }) =>
         item.kind === 'quoteGroup' ? (
@@ -516,7 +523,7 @@ export const GemView = memo(
           initialNumToRender={restoreY ? 200 : 24}
           maxToRenderPerBatch={16}
           updateCellsBatchingPeriod={32}
-          windowSize={9}
+          windowSize={hasAnsiArt ? 25 : 9}
           viewabilityConfig={MEDIA_VIEWABILITY}
           onViewableItemsChanged={onViewableItemsChanged}
           // No removeClippedSubviews: on Android, rows it re-attached after scrolling sometimes
@@ -590,15 +597,14 @@ function PreScroll({
   const x = useSharedValue(0);
   const start = useSharedValue(0);
   const max = useSharedValue(0);
-  const [viewW, setViewW] = useState(0);
-  const [contentW, setContentW] = useState(0);
-  const wide = contentW > viewW + 1;
-  useEffect(() => {
-    max.set(Math.max(0, contentW - viewW));
-  }, [contentW, viewW, max]);
+  const viewW = useSharedValue(0);
+  const contentW = useSharedValue(0);
   useAnimatedReaction(
     () => x.get(),
-    (offset) => scrollTo(ref, offset, 0, false),
+    (offset, prev) => {
+      if (prev === null || offset === prev) return;
+      scrollTo(ref, offset, 0, false);
+    },
   );
   const pan = usePanGesture({
     // Keep this recognizer active over the whole preformatted box. When it fits,
@@ -623,7 +629,7 @@ function PreScroll({
     },
     onDeactivate: (e) => {
       'worklet';
-      if (!e.canceled && wide) x.set(withDecay({ velocity: -e.velocityX, clamp: [0, max.get()] }));
+      if (!e.canceled && max.get() > 1) x.set(withDecay({ velocity: -e.velocityX, clamp: [0, max.get()] }));
     },
   });
   return (
@@ -633,8 +639,15 @@ function PreScroll({
         horizontal
         scrollEnabled={false} // the pan above does the scrolling
         showsHorizontalScrollIndicator={false}
-        onLayout={(e) => setViewW(e.nativeEvent.layout.width)}
-        onContentSizeChange={(w) => setContentW(w)}
+        onLayout={(e) => {
+          const w = e.nativeEvent.layout.width;
+          viewW.set(w);
+          max.set(Math.max(0, contentW.get() - w));
+        }}
+        onContentSizeChange={(w) => {
+          contentW.set(w);
+          max.set(Math.max(0, w - viewW.get()));
+        }}
         style={style}
         accessibilityLabel={label}
       >
@@ -799,6 +812,7 @@ const GemLine = memo(function GemLine({ line, index, ctx }: { line: Line; index:
       return <TableBlock line={line} index={index} ctx={ctx} />;
     case 'pre': {
       const { fontSize, lineHeight } = monoMetrics(t);
+      const ansi = hasAnsi(line.text);
       return (
         <View style={styles.preWrap}>
           {!!line.alt && (
@@ -807,13 +821,26 @@ const GemLine = memo(function GemLine({ line, index, ctx }: { line: Line; index:
             </Text>
           )}
           <PreScroll style={styles.gopherPageScroll} label={line.alt || undefined} tabSwipeGesture={ctx.tabSwipeGesture}>
-            <View style={[styles.gopherPageWrap, { backgroundColor: t.surface, borderColor: t.border }]}>
-              <Text
-                onLongPress={() => ctx.onSelectText?.(index)}
-                style={[styles.gopherLineText, { color: t.fg, fontSize, lineHeight, paddingHorizontal: 12 }]}
-              >
-                {hasAnsi(line.text) ? <Ansi text={line.text} t={t} /> : hi(line.text)}
-              </Text>
+            <View style={[styles.preBlockWrap, { backgroundColor: t.surface, borderColor: t.border }]}>
+              {ansi ? (
+                <AnsiBlock
+                  text={line.text}
+                  t={t}
+                  fontSize={fontSize}
+                  lineHeight={lineHeight}
+                  index={index}
+                  onSelectText={ctx.onSelectText}
+                />
+              ) : (
+                <Text
+                  onLongPress={() => ctx.onSelectText?.(index)}
+                  textBreakStrategy="simple"
+                  android_hyphenationFrequency="none"
+                  style={[styles.gopherLineText, { color: t.fg, fontSize, lineHeight, paddingHorizontal: 12 }]}
+                >
+                  {hi(line.text)}
+                </Text>
+              )}
             </View>
           </PreScroll>
         </View>
@@ -1035,7 +1062,7 @@ function LinkLine({
                 {line.meta}
               </Text>
             )}
-            {(otherCapsule || scheme !== 'gemini') && (
+            {(otherCapsule || (scheme !== 'gemini' && scheme !== 'joon')) && (
               <Text style={{ color: t.muted, fontSize: 13 * t.scale }}>
                 {'  '}
                 {smol ? (scheme === 'gemini' ? host : `${scheme} · ${host}`) : scheme}
@@ -1401,34 +1428,152 @@ function Highlight({ text, find, index, t }: { text: string; find?: Find; index:
   return <>{parts}</>;
 }
 
-/** Text with ANSI colour codes rendered as styled spans (astrobotany and friends). */
-function Ansi({ text, t }: { text: string; t: Theme }) {
-  const spans = useMemo(() => (hasAnsi(text) ? parseAnsi(text, t.dark) : null), [text, t.dark]);
-  if (!spans) return <EmojiText text={text} monochrome={t.monochromeEmoji} />;
-  return (
-    <>
-      {spans.map((span, i) => {
-        const { fg, bg, bold, dim, italic, underline, inverse } = span.style;
-        const color = inverse ? (bg ?? t.bg) : (fg ?? (dim ? t.muted : undefined));
-        const background = inverse ? (fg ?? t.fg) : bg;
-        return (
-          <Text
-            key={i}
-            style={{
-              color,
-              backgroundColor: background,
-              fontFamily: bold ? MONO_BOLD : undefined,
-              fontStyle: italic ? 'italic' : undefined,
-              textDecorationLine: underline ? 'underline' : undefined,
-            }}
-          >
-            <EmojiText text={span.text} monochrome={t.monochromeEmoji} />
-          </Text>
-        );
-      })}
-    </>
-  );
+/** Build and cache resolved RN TextStyle objects for interned AnsiStyle entries. */
+function makeAnsiStyleResolver(t: Theme): (style: AnsiStyle) => TextStyle {
+  const cache = new Map<AnsiStyle, TextStyle>();
+  return (style: AnsiStyle) => {
+    let hit = cache.get(style);
+    if (!hit) {
+      const { fg, bg, bold, dim, italic, underline, inverse } = style;
+      const color = inverse ? (bg ?? t.bg) : (fg ?? (dim ? t.muted : undefined));
+      const backgroundColor = inverse ? (fg ?? t.fg) : bg;
+      hit = {
+        ...(color !== undefined ? { color } : {}),
+        ...(backgroundColor !== undefined ? { backgroundColor } : {}),
+        ...(bold ? { fontFamily: MONO_BOLD } : {}),
+        ...(italic ? { fontStyle: 'italic' as const } : {}),
+        ...(underline ? { textDecorationLine: 'underline' as const } : {}),
+      };
+      cache.set(style, hit);
+    }
+    return hit;
+  };
 }
+
+function renderAnsiSpans(
+  spans: AnsiSpan[],
+  monochrome: boolean,
+  resolveStyle: (style: AnsiStyle) => TextStyle,
+): React.ReactNode {
+  if (spans.length === 0) return ' ';
+  if (spans.length === 1 && isEmptyAnsiStyle(spans[0].style)) {
+    return emojiChildren(spans[0].text, monochrome);
+  }
+  return spans.map((span, i) => {
+    if (isEmptyAnsiStyle(span.style)) {
+      return emojiChildren(span.text, monochrome);
+    }
+    return (
+      <Text key={i} style={resolveStyle(span.style)}>
+        {emojiChildren(span.text, monochrome)}
+      </Text>
+    );
+  });
+}
+
+/** Text with ANSI colour codes rendered as styled spans (astrobotany and friends). */
+const Ansi = memo(function Ansi({ text, t }: { text: string; t: Theme }) {
+  const spans = useMemo(() => (hasAnsi(text) ? parseAnsi(text, t.dark) : null), [text, t.dark]);
+  const resolveStyle = useMemo(() => makeAnsiStyleResolver(t), [t]);
+  if (!spans) return <>{emojiChildren(text, t.monochromeEmoji)}</>;
+  return <>{renderAnsiSpans(spans, t.monochromeEmoji, resolveStyle)}</>;
+});
+
+const ANSI_MIN_TEXTURE_SPANS = 24;
+const ANSI_BAND_MIN_TEXTURE_SPANS = 6; // skip FBO layers for blank/border/single-colour bands
+const ANSI_MAX_TEXTURE_PX = 3072; // safely below GL_MAX_TEXTURE_SIZE=4096 on older Android GPUs
+// Keep each hardware-texture band tiny (1–2 lines) so entering the viewport never triggers
+// a giant multi-line FBO allocation and rasterization spike on a single scroll frame.
+const ANSI_BAND_TARGET_PX = 144;
+const ANSI_BAND_MAX_LINES = 2;
+const ANSI_BAND_MAX_SPANS = 64;
+
+/**
+ * Multi-line ANSI art block rendered one `<Text>` per line inside a single horizontal
+ * PreScroll so Android's StaticLayout scales with spans per line instead of lines × total spans.
+ * On Android, dense lines are grouped into tiny GPU hardware-texture bands (bounded by height
+ * and span count) so scrolling across the art composites cached quads while entering the
+ * viewport spreads texture creation smoothly across scroll frames.
+ */
+const AnsiBlock = memo(function AnsiBlock({
+  text,
+  t,
+  fontSize,
+  lineHeight,
+  index,
+  onSelectText,
+}: {
+  text: string;
+  t: Theme;
+  fontSize: number;
+  lineHeight: number;
+  index: number;
+  onSelectText?: (lineIndex?: number) => void;
+}) {
+  const parsed = useMemo(() => parseAnsiBlock(text, t.dark), [text, t.dark]);
+  const resolveStyle = useMemo(() => makeAnsiStyleResolver(t), [t]);
+  const lineStyle = useMemo(
+    () => [styles.gopherLineText, { color: t.fg, fontSize, lineHeight }],
+    [t.fg, fontSize, lineHeight],
+  );
+  const handleLongPress = useCallback(() => onSelectText?.(index), [onSelectText, index]);
+
+  const content = useMemo(() => {
+    const { lines, maxCols, spanCount } = parsed;
+    const rows = lines.map((spans, i) => (
+      <Text key={i} style={lineStyle} textBreakStrategy="simple" android_hyphenationFrequency="none">
+        {renderAnsiSpans(spans, t.monochromeEmoji, resolveStyle)}
+      </Text>
+    ));
+
+    if (Platform.OS !== 'android' || spanCount < ANSI_MIN_TEXTURE_SPANS) return rows;
+
+    const pixelRatio = PixelRatio.get();
+    const fontScale = PixelRatio.getFontScale();
+    // JetBrains Mono advance width is ~0.60em; add 2% margin for bold/fallback glyphs.
+    const estWidthPx = Math.ceil(maxCols * fontSize * fontScale * 0.62 * pixelRatio);
+    const lineHeightPx = Math.max(1, Math.ceil(lineHeight * fontScale * pixelRatio));
+    if (estWidthPx > ANSI_MAX_TEXTURE_PX) return rows;
+
+    const maxLinesPerBand = Math.max(
+      1,
+      Math.min(ANSI_BAND_MAX_LINES, Math.floor(ANSI_BAND_TARGET_PX / lineHeightPx)),
+    );
+
+    const out: React.ReactNode[] = [];
+    let i = 0;
+    while (i < rows.length) {
+      const start = i;
+      let bandSpans = lines[i].length;
+      i++;
+      while (
+        i < rows.length &&
+        i - start < maxLinesPerBand &&
+        bandSpans + lines[i].length <= ANSI_BAND_MAX_SPANS
+      ) {
+        bandSpans += lines[i].length;
+        i++;
+      }
+      const slice = rows.slice(start, i);
+      if (bandSpans >= ANSI_BAND_MIN_TEXTURE_SPANS) {
+        out.push(
+          <View key={start} collapsable={false} renderToHardwareTextureAndroid>
+            {slice}
+          </View>,
+        );
+      } else {
+        out.push(...slice);
+      }
+    }
+    return out;
+  }, [parsed, lineStyle, t.monochromeEmoji, resolveStyle, fontSize, lineHeight]);
+
+  return (
+    <Pressable onLongPress={handleLongPress} style={styles.preBlockPad}>
+      {content}
+    </Pressable>
+  );
+});
 
 function formatBytes(n: number): string {
   if (n < 1024) return `${Math.round(n)} B`;
@@ -1516,6 +1661,14 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
     paddingVertical: 10,
   },
+  // No overflow:'hidden' here: avoids massive offscreen GPU clip layers on tall/wide ANSI art.
+  preBlockWrap: {
+    minWidth: '100%',
+    borderRadius: 12,
+    borderWidth: StyleSheet.hairlineWidth,
+    paddingVertical: 10,
+  },
+  preBlockPad: { paddingHorizontal: 12 },
   file: { flexDirection: 'row', alignItems: 'center', gap: 14, padding: 16, borderRadius: 16, marginVertical: 12 },
   fileName: { fontSize: 16, fontWeight: '500' },
 });

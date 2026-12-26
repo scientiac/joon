@@ -154,3 +154,23 @@ export function fileName(url: string): string {
 /** The built-in welcome / new-tab page (shown until a home capsule is set). */
 export const WELCOME_URL = 'about:welcome';
 export const isInternal = (url: string) => url.startsWith('about:');
+
+/** Built-in Joon history and bookmarks pages. */
+export const HISTORY_URL = 'joon://history';
+export const HISTORY_CLEAR_URL = 'joon://history/clear';
+export const BOOKMARKS_URL = 'joon://bookmarks';
+
+export function isHistoryUrl(url: string): boolean {
+  const lower = url.trim().toLowerCase();
+  return lower === HISTORY_URL || lower.startsWith(`${HISTORY_URL}/`) || lower.startsWith(`${HISTORY_URL}?`);
+}
+
+export function isHistoryClearUrl(url: string): boolean {
+  const p = parse(url.trim());
+  return p.scheme === 'joon' && (p.authority ?? '').toLowerCase() === 'history' && p.path === '/clear';
+}
+
+export function isBookmarksUrl(url: string): boolean {
+  const lower = url.trim().toLowerCase();
+  return lower === BOOKMARKS_URL || lower.startsWith(`${BOOKMARKS_URL}/`) || lower.startsWith(`${BOOKMARKS_URL}?`);
+}

@@ -111,24 +111,89 @@ export async function upsertSource(source: FeedSource, entries?: FeedEntry[]): P
   await persist();
 }
 
-export async function removeSource(sourceUrl: string): Promise<boolean> {
+export type RemovedFeedSource = {
+  source: FeedSource;
+  entries?: FeedEntry[];
+  index: number;
+};
+
+export async function removeSource(sourceUrl: string): Promise<RemovedFeedSource | null> {
   await ensureFeedStoreLoaded();
   const key = normalizeFeedKey(sourceUrl);
-  const before = sources.length;
-  const removed = sources.find((s) => normalizeFeedKey(s.url) === key);
-  if (!removed) return false;
-  sources = sources.filter((s) => normalizeFeedKey(s.url) !== key);
+  const index = sources.findIndex((s) => normalizeFeedKey(s.url) === key);
+  if (index < 0) return null;
+  const removed = sources[index];
+  const entries = removed.url in cache ? cache[removed.url] : undefined;
+  sources = sources.filter((_, i) => i !== index);
   if (removed.url in cache) {
     const nextCache = { ...cache };
     delete nextCache[removed.url];
     cache = nextCache;
   }
-  if (sources.length !== before) {
-    notify();
-    await persist();
-    return true;
+  notify();
+  await persist();
+  return { source: removed, entries, index };
+}
+
+export async function restoreSource(removed: RemovedFeedSource): Promise<boolean> {
+  await ensureFeedStoreLoaded();
+  const key = normalizeFeedKey(removed.source.url);
+  if (sources.some((s) => normalizeFeedKey(s.url) === key)) return false;
+  const next = sources.slice();
+  const at = Math.max(0, Math.min(removed.index, next.length));
+  next.splice(at, 0, removed.source);
+  sources = next;
+  if (removed.entries) {
+    cache = { ...cache, [removed.source.url]: removed.entries };
   }
-  return false;
+  notify();
+  await persist();
+  return true;
+}
+
+export async function renameSource(sourceUrl: string, title: string): Promise<FeedSource | null> {
+  await ensureFeedStoreLoaded();
+  const cleanTitle = title.trim();
+  if (!cleanTitle) return null;
+  const key = normalizeFeedKey(sourceUrl);
+  const index = sources.findIndex((s) => normalizeFeedKey(s.url) === key);
+  if (index < 0) return null;
+  const prev = sources[index];
+  const updated: FeedSource = { ...prev, title: cleanTitle, customTitle: true };
+  const nextSources = sources.slice();
+  nextSources[index] = updated;
+  sources = nextSources;
+  if (prev.url in cache) {
+    cache = {
+      ...cache,
+      [prev.url]: cache[prev.url].map((entry) => ({ ...entry, sourceTitle: cleanTitle })),
+    };
+  }
+  notify();
+  await persist();
+  return updated;
+}
+
+export async function replaceSource(
+  oldUrl: string,
+  nextSource: FeedSource,
+  entries: FeedEntry[],
+): Promise<boolean> {
+  await ensureFeedStoreLoaded();
+  const oldKey = normalizeFeedKey(oldUrl);
+  const index = sources.findIndex((s) => normalizeFeedKey(s.url) === oldKey);
+  if (index < 0) return false;
+  const prev = sources[index];
+  const nextSources = sources.slice();
+  nextSources[index] = nextSource;
+  sources = nextSources;
+  const nextCache = { ...cache };
+  if (prev.url !== nextSource.url) delete nextCache[prev.url];
+  nextCache[nextSource.url] = entries;
+  cache = nextCache;
+  notify();
+  await persist();
+  return true;
 }
 
 export async function replaceFeedState(nextSources: FeedSource[], nextCache: CacheMap): Promise<void> {

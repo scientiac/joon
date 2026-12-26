@@ -5,7 +5,7 @@ import { addressTarget } from '../../gemini';
 import type { Bookmark } from '../../bookmarks';
 import type { Visit } from '../../history';
 import type { Theme } from '../../theme';
-import { displayUrl, isInternal } from '../../url';
+import { displayUrl, isBookmarksUrl, isHistoryUrl, isInternal } from '../../url';
 import { SectionHeader } from './SectionHeader';
 import { FireflyIcon } from '../../feed/FireflyIcon';
 import { isFeedUrl } from '../../feed/url';
@@ -124,7 +124,7 @@ export function HistorySection(props: Props) {
             />
           )}
           <Chip t={t} icon="search-outline" label="Find in page" onPress={props.onFind} />
-          {!isInternal(current) && !isFeedUrl(current) && (
+          {!isInternal(current) && !isFeedUrl(current) && !isHistoryUrl(current) && !isBookmarksUrl(current) && (
             <Chip
               t={t}
               iconNode={<FireflyIcon size={16} color={t.accent} />}

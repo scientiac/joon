@@ -2,12 +2,12 @@ import * as Clipboard from 'expo-clipboard';
 import { useEffect, useMemo, useRef, type ComponentRef, type ReactNode } from 'react';
 import { findNodeHandle, ScrollView, StyleSheet, Text, TextInput, type ViewStyle } from 'react-native';
 import GeminiSocket from '../../modules/gemini-socket';
-import { hasAnsi, parseAnsi, stripAnsi } from '../ansi';
+import { hasAnsi, isEmptyAnsiStyle, parseAnsi, stripAnsi, type AnsiStyle } from '../ansi';
 import { MONO, MONO_BOLD } from '../fonts';
 import type { Line } from '../gemtext';
 import { inlinePlainText } from '../inline';
 import { useBarOverride, type Theme } from '../theme';
-import { EmojiText, emojiTextLength } from './m3';
+import { emojiChildren, EmojiText, emojiTextLength } from './m3';
 
 /**
  * Select-text mode: the page's raw source (from any protocol, with ANSI escapes
@@ -309,22 +309,28 @@ function rawToSpans(
 }
 
 function ansiSpans(text: string, t: Theme): ReactNode[] {
+  const cache = new Map<AnsiStyle, object>();
   return parseAnsi(text, t.dark).map((span, i) => {
-    const { fg, bg, bold, dim, italic, underline, inverse } = span.style;
-    const color = inverse ? (bg ?? t.chrome) : (fg ?? (dim ? t.muted : undefined));
-    const backgroundColor = inverse ? (fg ?? t.fg) : bg;
+    if (isEmptyAnsiStyle(span.style)) {
+      return emojiChildren(span.text, t.monochromeEmoji);
+    }
+    let style = cache.get(span.style);
+    if (!style) {
+      const { fg, bg, bold, dim, italic, underline, inverse } = span.style;
+      const color = inverse ? (bg ?? t.chrome) : (fg ?? (dim ? t.muted : undefined));
+      const backgroundColor = inverse ? (fg ?? t.fg) : bg;
+      style = {
+        color,
+        backgroundColor,
+        fontFamily: bold ? MONO_BOLD : undefined,
+        fontStyle: italic ? 'italic' : undefined,
+        textDecorationLine: underline ? 'underline' : undefined,
+      };
+      cache.set(span.style, style);
+    }
     return (
-      <Text
-        key={i}
-        style={{
-          color,
-          backgroundColor,
-          fontFamily: bold ? MONO_BOLD : undefined,
-          fontStyle: italic ? 'italic' : undefined,
-          textDecorationLine: underline ? 'underline' : undefined,
-        }}
-      >
-        <EmojiText text={span.text} monochrome={t.monochromeEmoji} />
+      <Text key={i} style={style}>
+        {emojiChildren(span.text, t.monochromeEmoji)}
       </Text>
     );
   });
