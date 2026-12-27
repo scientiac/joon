@@ -1,10 +1,9 @@
-// Extends app.json. CI passes VERSION_CODE (the run number) so every build
-// installs over the previous one; locally it stays 1.
+// Expo uses this only to add the GitHub Pages project path during CI exports.
+// Local development and other hosts keep the normal root-relative asset paths.
 module.exports = ({ config }) => ({
   ...config,
-  android: {
-    ...config.android,
-    versionCode: Number(process.env.VERSION_CODE) || 1,
+  experiments: {
+    ...config.experiments,
+    baseUrl: process.env.JOON_WEB_BASE_URL || config.experiments?.baseUrl || '',
   },
-  plugins: [...(config.plugins ?? []), './plugins/withReleaseSigning'],
 });

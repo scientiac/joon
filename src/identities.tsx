@@ -1,11 +1,11 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { getRandomBytes } from 'expo-crypto';
-import * as SecureStore from 'expo-secure-store';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { buildCert, importCert, misfinAddressFromCert, type BuiltCert } from './certs';
 import { generateKey, type ClientCert } from './gemini';
 import { log } from './log';
 import { parse, withoutQuery } from './url';
+import { privateStore } from './privateStore';
 
 /**
  * A Gemini identity: a self-signed client certificate, plus the URL prefixes
@@ -126,7 +126,7 @@ export function IdentitiesProvider({ children }: { children: ReactNode }) {
   const keyFor = useCallback(async (id: string) => {
     const cached = keys.current.get(id);
     if (cached) return cached;
-    const key = await SecureStore.getItemAsync(keyName(id));
+    const key = await privateStore.getItemAsync(keyName(id));
     if (key) keys.current.set(id, key);
     return key;
   }, []);
@@ -167,7 +167,7 @@ export function IdentitiesProvider({ children }: { children: ReactNode }) {
         scopes: [],
         misfinAddress: built.misfinAddress,
       };
-      await SecureStore.setItemAsync(keyName(identity.id), built.key);
+      await privateStore.setItemAsync(keyName(identity.id), built.key);
       keys.current.set(identity.id, built.key);
       commit((prev) => [identity, ...prev]);
       return identity;
@@ -198,7 +198,7 @@ export function IdentitiesProvider({ children }: { children: ReactNode }) {
 
   const remove = useCallback(
     async (id: string) => {
-      await SecureStore.deleteItemAsync(keyName(id)).catch(() => {});
+      await privateStore.deleteItemAsync(keyName(id)).catch(() => {});
       keys.current.delete(id);
       commit((prev) => prev.filter((i) => i.id !== id));
     },

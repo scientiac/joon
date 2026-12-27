@@ -1,6 +1,7 @@
 // Page cache: recent text pages in memory, and on disk (app cache folder) so
 // history opens instantly and pages are still readable offline.
-import { Directory, File, Paths } from 'expo-file-system';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { Platform } from 'react-native';
 import type { GeminiResponse } from './gemini';
 import { log } from './log';
 
@@ -24,7 +25,11 @@ export function pinCached(url: string) {
   pinned.add(url);
   void getCached(url);
 }
-const dir = new Directory(Paths.cache, 'pages');
+const WEB_PREFIX = 'joon.page-cache.v1.';
+const WEB_INDEX = `${WEB_PREFIX}index`;
+const WEB_MAX_PAGES = 4; // stay below browser local-storage quotas while keeping recent pages offline
+const nativeFs = Platform.OS === 'web' ? null : import('expo-file-system');
+let webWrites = Promise.resolve();
 
 // djb2: short, stable file names from URLs
 function key(url: string): string {
@@ -61,9 +66,16 @@ export async function getCached(url: string): Promise<CachedPage | null> {
     return hit;
   }
   try {
-    const file = new File(dir, `${key(url)}.json`);
-    if (!file.exists) return null;
-    const page = JSON.parse(await file.text()) as CachedPage;
+    const raw = Platform.OS === 'web'
+      ? await AsyncStorage.getItem(`${WEB_PREFIX}${key(url)}`)
+      : await (async () => {
+          const fs = await nativeFs!;
+          const dir = new fs.Directory(fs.Paths.cache, 'pages');
+          const file = new fs.File(dir, `${key(url)}.json`);
+          return file.exists ? file.text() : null;
+        })();
+    if (!raw) return null;
+    const page = JSON.parse(raw) as CachedPage;
     if (page.url !== url) return null; // hash collision
     remember(page);
     return page;
@@ -83,12 +95,23 @@ export function putCached(res: GeminiResponse) {
     at: Date.now(),
   };
   remember(page);
-  try {
-    if (!dir.exists) dir.create({ intermediates: true, idempotent: true });
-    new File(dir, `${key(res.url)}.json`).write(JSON.stringify(page));
-  } catch (e) {
-    log.info('page cache write failed', String(e));
+  if (Platform.OS === 'web') {
+    webWrites = webWrites.catch(() => {}).then(async () => {
+      const pageKey = `${WEB_PREFIX}${key(res.url)}`;
+      const previous = await AsyncStorage.getItem(WEB_INDEX);
+      const index = previous ? JSON.parse(previous) as string[] : [];
+      const next = [pageKey, ...index.filter((item) => item !== pageKey)].slice(0, WEB_MAX_PAGES);
+      await AsyncStorage.setItem(pageKey, JSON.stringify(page));
+      for (const stale of index) if (!next.includes(stale)) await AsyncStorage.removeItem(stale);
+      await AsyncStorage.setItem(WEB_INDEX, JSON.stringify(next));
+    }).catch((e) => log.info('browser page cache write failed', String(e)));
+    return;
   }
+  void nativeFs!.then((fs) => {
+    const dir = new fs.Directory(fs.Paths.cache, 'pages');
+    if (!dir.exists) dir.create({ intermediates: true, idempotent: true });
+    new fs.File(dir, `${key(res.url)}.json`).write(JSON.stringify(page));
+  }).catch((e) => log.info('page cache write failed', String(e)));
 }
 
 export function ago(at: number): string {

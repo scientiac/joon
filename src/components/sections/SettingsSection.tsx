@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import Ionicons from '@expo/vector-icons/Ionicons';
-import { Linking, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Linking, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { chooseDownloadFolder, downloadFolderName } from '../../downloads';
 import { normalizeUrl } from '../../gemini';
 import { defaultScrollLanguages } from '../../protocols/scroll';
@@ -68,7 +68,7 @@ export function SettingsSection({ t, maxHeight, onOpenFeed }: { t: Theme; maxHei
           onChange={(siteColors) => changeAppearance({ siteColors })}
         />
 
-        <SwitchRow
+        {Platform.OS !== 'web' && <SwitchRow
           t={t}
           label="Material You"
           detail={
@@ -81,7 +81,7 @@ export function SettingsSection({ t, maxHeight, onOpenFeed }: { t: Theme; maxHei
           value={supportsDynamicColor && settings.dynamicColor}
           disabled={!supportsDynamicColor || settings.siteColors}
           onChange={(dynamicColor) => changeAppearance({ dynamicColor })}
-        />
+        />}
 
         <Group t={t} label="Text size">
           <Segmented<TextSize>
@@ -215,6 +215,12 @@ function DownloadFolder({ t }: { t: Theme }) {
   };
   return (
     <View style={[styles.engines, { borderColor: t.border }]}>
+      {Platform.OS === 'web' ? (
+        <View style={[styles.engine, styles.engineMain, { paddingRight: 16 }]}>
+          <Ionicons name="download-outline" size={20} color={t.muted} />
+          <Text style={[styles.flex, { color: t.fg, fontSize: 15 }]}>Files download in your browser</Text>
+        </View>
+      ) : (
       <Pressable
         pressRetentionOffset={RETAIN}
         onPress={change}
@@ -229,6 +235,7 @@ function DownloadFolder({ t }: { t: Theme }) {
         </Text>
         <Text style={{ color: t.accent, fontSize: 14, fontWeight: '500' }}>Change</Text>
       </Pressable>
+      )}
     </View>
   );
 }

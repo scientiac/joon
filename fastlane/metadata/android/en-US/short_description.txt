@@ -1,1 +1,0 @@
-A small, quiet browser for Gemini, Gopher and Finger. Explore the smolweb.

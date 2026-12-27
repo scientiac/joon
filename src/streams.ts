@@ -4,8 +4,9 @@
 // while you switch tabs (to post from another one, say). Streams live here, outside
 // React state, and pages refer to them by id; useStreamVersion() re-renders on news.
 import { useSyncExternalStore } from 'react';
+import { Platform } from 'react-native';
 import GeminiSocket from '../modules/gemini-socket';
-import { proxyBase, TIMEOUT_MS, type ClientCert } from './gemini';
+import { proxyBase, proxyFetch, TIMEOUT_MS, type ClientCert } from './gemini';
 import { log } from './log';
 import { verifyCert } from './tofu';
 import { hostPort } from './url';
@@ -109,6 +110,64 @@ export function openStream(url: string, identity: ClientCert | null): string {
     return id;
   }
 
+  // Expo Go keeps XHR because React Native doesn't expose a streaming fetch body.
+  // Browsers use Fetch streams so HTTPS Pages can declare loopback access.
+  if (Platform.OS === 'web') {
+    const controller = new AbortController();
+    cancels.set(id, () => controller.abort());
+    let firstLine = '';
+    let headerPending = true;
+    void (async () => {
+      try {
+        const response = await proxyFetch(`${proxyBase()}/stream`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...(process.env.EXPO_PUBLIC_PROXY_TOKEN ? { Authorization: `Bearer ${process.env.EXPO_PUBLIC_PROXY_TOKEN}` } : {}) },
+          body: JSON.stringify({ url, ...identity }),
+          signal: controller.signal,
+        });
+        if (!response.ok) {
+          let message = `Proxy error ${response.status}.`;
+          try { message = (await response.json()).error ?? message; } catch {}
+          throw new Error(message);
+        }
+        if (!response.body) throw new Error('The browser did not provide a streaming response body.');
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        for (;;) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          let text = decoder.decode(value, { stream: true });
+          if (headerPending) {
+            firstLine += text;
+            const newline = firstLine.indexOf('\n');
+            if (newline < 0) continue;
+            const line = firstLine.slice(0, newline);
+            text = firstLine.slice(newline + 1);
+            headerPending = false;
+            try {
+              const info = JSON.parse(line);
+              void onHeader(id, info.header, info.certFingerprint, info.certExpires);
+            } catch {
+              throw new Error('Unexpected response from the proxy stream.');
+            }
+          }
+          if (text) append(id, text);
+        }
+        const tail = decoder.decode();
+        if (tail) {
+          if (headerPending) firstLine += tail;
+          else append(id, tail);
+        }
+        if (headerPending) throw new Error('The proxy stream ended before Gemini sent its response header.');
+        ended();
+      } catch (error) {
+        if (!controller.signal.aborted) ended(error);
+        else ended();
+      }
+    })();
+    return id;
+  }
+
   // Expo Go: the dev bridge pipes the stream through as a chunked HTTP response.
   // React Native's XMLHttpRequest hands over the text as it arrives (onprogress).
   const xhr = new XMLHttpRequest();
@@ -135,7 +194,7 @@ export function openStream(url: string, identity: ClientCert | null): string {
   xhr.onprogress = feed;
   xhr.onload = () => {
     if (xhr.status !== 200) {
-      let message = `Dev bridge error ${xhr.status}. Restart Metro so it loads the new bridge.`;
+      let message = `Proxy error ${xhr.status}.`;
       try {
         message = JSON.parse(xhr.responseText).error ?? message;
       } catch {}
@@ -144,9 +203,10 @@ export function openStream(url: string, identity: ClientCert | null): string {
     feed();
     ended();
   };
-  xhr.onerror = () => ended(new Error(`Can't reach dev bridge at ${proxyBase()}`));
+  xhr.onerror = () => ended(new Error(`Can't reach proxy at ${proxyBase()}`));
   xhr.open('POST', `${proxyBase()}/stream`);
   xhr.setRequestHeader('Content-Type', 'application/json');
+  if (process.env.EXPO_PUBLIC_PROXY_TOKEN) xhr.setRequestHeader('Authorization', `Bearer ${process.env.EXPO_PUBLIC_PROXY_TOKEN}`);
   xhr.send(JSON.stringify({ url, ...identity }));
   cancels.set(id, () => xhr.abort());
   return id;
@@ -172,6 +232,42 @@ export function adoptStream(streamId: string, url: string, header: string, initi
     return id;
   }
 
+  if (Platform.OS === 'web') {
+    const controller = new AbortController();
+    cancels.set(id, () => controller.abort());
+    void (async () => {
+      try {
+        const response = await proxyFetch(`${proxyBase()}/adopt`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...(process.env.EXPO_PUBLIC_PROXY_TOKEN ? { Authorization: `Bearer ${process.env.EXPO_PUBLIC_PROXY_TOKEN}` } : {}) },
+          body: JSON.stringify({ id: streamId }),
+          signal: controller.signal,
+        });
+        if (!response.ok) {
+          let message = `Proxy error ${response.status}.`;
+          try { message = (await response.json()).error ?? message; } catch {}
+          throw new Error(message);
+        }
+        if (!response.body) throw new Error('The browser did not provide a streaming response body.');
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        for (;;) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          const text = decoder.decode(value, { stream: true });
+          if (text) append(id, text);
+        }
+        const tail = decoder.decode();
+        if (tail) append(id, tail);
+        ended();
+      } catch (error) {
+        if (!controller.signal.aborted) ended(error);
+        else ended();
+      }
+    })();
+    return id;
+  }
+
   const xhr = new XMLHttpRequest();
   let seen = 0;
   const feed = () => {
@@ -183,7 +279,7 @@ export function adoptStream(streamId: string, url: string, header: string, initi
   xhr.onprogress = feed;
   xhr.onload = () => {
     if (xhr.status !== 200) {
-      let message = `Dev bridge error ${xhr.status}. Restart Metro so it loads the new bridge.`;
+      let message = `Proxy error ${xhr.status}.`;
       try {
         message = JSON.parse(xhr.responseText).error ?? message;
       } catch {}
@@ -192,9 +288,10 @@ export function adoptStream(streamId: string, url: string, header: string, initi
     feed();
     ended();
   };
-  xhr.onerror = () => ended(new Error(`Can't reach dev bridge at ${proxyBase()}`));
+  xhr.onerror = () => ended(new Error(`Can't reach proxy at ${proxyBase()}`));
   xhr.open('POST', `${proxyBase()}/adopt`);
   xhr.setRequestHeader('Content-Type', 'application/json');
+  if (process.env.EXPO_PUBLIC_PROXY_TOKEN) xhr.setRequestHeader('Authorization', `Bearer ${process.env.EXPO_PUBLIC_PROXY_TOKEN}`);
   xhr.send(JSON.stringify({ id: streamId }));
   cancels.set(id, () => xhr.abort());
   return id;
@@ -203,9 +300,12 @@ export function adoptStream(streamId: string, url: string, header: string, initi
 /** Close a promoted socket that was never adopted (e.g. user stopped or navigated away). */
 export function cancelPromotedStream(streamId: string) {
   if (GeminiSocket) return GeminiSocket.cancelStream(streamId);
-  fetch(`${proxyBase()}/cancel`, {
+  proxyFetch(`${proxyBase()}/cancel`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: {
+      'Content-Type': 'application/json',
+      ...(process.env.EXPO_PUBLIC_PROXY_TOKEN ? { Authorization: `Bearer ${process.env.EXPO_PUBLIC_PROXY_TOKEN}` } : {}),
+    },
     body: JSON.stringify({ id: streamId }),
   }).catch(() => {});
 }

@@ -2,11 +2,14 @@
 // screen Joon can't restyle, so it only appears the first time (or from Settings →
 // Downloads); the folder's access is kept across launches.
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { Directory, type File } from 'expo-file-system';
+import type { Directory, File } from 'expo-file-system';
+import { Platform } from 'react-native';
 
 const KEY = 'joon.download-dir.v1';
+const nativeFiles = () => require('expo-file-system') as typeof import('expo-file-system');
 
 async function folder(choose: boolean): Promise<{ dir: Directory; remembered: boolean }> {
+  const { Directory } = nativeFiles();
   if (!choose) {
     const uri = await AsyncStorage.getItem(KEY);
     if (uri) {
@@ -48,7 +51,20 @@ export async function saveDownload(
   base64: string,
   mime: string,
   choose = false,
-): Promise<{ file: File; folder: string }> {
+): Promise<{ file: Pick<File, 'name'>; folder: string }> {
+  if (Platform.OS === 'web') {
+    const bytes = Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
+    const blob = new Blob([bytes], { type: safeMimeType(mime) });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = safeFileName(name);
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    return { file: { name: safeFileName(name) }, folder: 'Browser downloads' };
+  }
   const { dir, remembered } = await folder(choose);
   try {
     return { file: await write(dir, name, base64, mime), folder: dir.name };
@@ -62,9 +78,11 @@ export async function saveDownload(
 
 /** The remembered folder's name, or null when none is chosen yet. */
 export async function downloadFolderName(): Promise<string | null> {
+  if (Platform.OS === 'web') return 'Browser downloads';
   const uri = await AsyncStorage.getItem(KEY);
   if (!uri) return null;
   try {
+    const { Directory } = nativeFiles();
     const dir = new Directory(uri);
     return dir.exists ? dir.name : null;
   } catch {
@@ -74,6 +92,7 @@ export async function downloadFolderName(): Promise<string | null> {
 
 /** Pick a new downloads folder (Settings). Returns its name, or null if dismissed. */
 export async function chooseDownloadFolder(): Promise<string | null> {
+  if (Platform.OS === 'web') return 'Browser downloads';
   try {
     return (await folder(true)).dir.name;
   } catch {

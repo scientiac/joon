@@ -1,6 +1,6 @@
 import * as Clipboard from 'expo-clipboard';
 import { useEffect, useMemo, useRef, type ComponentRef, type ReactNode } from 'react';
-import { findNodeHandle, ScrollView, StyleSheet, Text, TextInput, type ViewStyle } from 'react-native';
+import { findNodeHandle, Platform, ScrollView, StyleSheet, Text, TextInput, type ViewStyle } from 'react-native';
 import GeminiSocket from '../../modules/gemini-socket';
 import { hasAnsi, isEmptyAnsiStyle, parseAnsi, stripAnsi, type AnsiStyle } from '../ansi';
 import { MONO, MONO_BOLD } from '../fonts';
@@ -23,6 +23,7 @@ export function SelectView({
   initialLine,
   initialText,
   contentStyle,
+  onPageMenu,
   onDone,
 }: {
   lines: Line[];
@@ -32,6 +33,7 @@ export function SelectView({
   initialLine?: number;
   initialText?: string;
   contentStyle: ViewStyle;
+  onPageMenu?: (at: { x: number; y: number }) => void;
   onDone: () => void;
 }) {
   const scroll = useRef<ComponentRef<typeof ScrollView>>(null);
@@ -48,12 +50,38 @@ export function SelectView({
   );
   const fontSize = (isRaw ? 14 : 16) * t.scale;
   const lineHeight = isRaw ? Math.floor(fontSize * 1.31) : 24 * t.scale;
-
-  // Any copy or cut puts new data on the clipboard: return straight to rendered mode.
   useEffect(() => {
+    if (Platform.OS === 'web') return;
     const sub = Clipboard.addClipboardListener(onDone);
     return () => sub.remove();
   }, [onDone]);
+
+  // Browsers already provide native text selection. Render the exact protocol source
+  // as selectable text instead of mounting the keyboard-suppressed native TextInput.
+  if (Platform.OS === 'web') {
+    return (
+      <ScrollView
+        style={{ backgroundColor: t.chrome }}
+        contentContainerStyle={[styles.content, contentStyle]}
+        accessibilityLabel="Source code mode"
+        {...(onPageMenu
+          ? {
+              onContextMenu: (event: any) => {
+                event.preventDefault?.();
+                onPageMenu({
+                  x: event.clientX ?? event.nativeEvent?.pageX ?? 0,
+                  y: event.clientY ?? event.nativeEvent?.pageY ?? 0,
+                });
+              },
+            }
+          : {})}
+      >
+        <Text selectable style={[styles.input, { color: t.fg, fontSize, lineHeight }, isRaw && { fontFamily: MONO }]}>
+          {spans}
+        </Text>
+      </ScrollView>
+    );
+  }
 
   // Pre-select the long-pressed line once scrolled into place, without summoning the
   // keyboard. On Android, programmatic setSelection() alone paints a highlight with NO

@@ -1,7 +1,6 @@
 import Ionicons from '@expo/vector-icons/Ionicons';
-import { File } from 'expo-file-system';
 import { useState } from 'react';
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { MAX_URL_BYTES, utf8Length } from '../../gemini';
 import {
   base64ByteLength,
@@ -80,15 +79,27 @@ export function TitanSection({
   const pickFile = async () => {
     setError(null);
     try {
-      const picked = await File.pickFileAsync();
-      if (picked.canceled) return;
-      const file = picked.result;
+      let file: { name: string; type: string; size: number; uri: string; base64: string } | null;
+      if (Platform.OS === 'web') file = await pickBrowserFile();
+      else {
+        const picked = await (require('expo-file-system') as typeof import('expo-file-system')).File.pickFileAsync();
+        if (picked.canceled) return;
+        const native = picked.result;
+        file = {
+          name: native.name,
+          type: native.type,
+          size: native.size ?? 0,
+          uri: String(native.uri),
+          base64: await native.base64(),
+        };
+      }
+      if (!file) return;
       const size = file.size ?? 0;
       if (size > TITAN_MAX_BYTES) {
         setError('File is too large (over 32 MB).');
         return;
       }
-      const base64 = await file.base64();
+      const base64 = file.base64;
       const exactSize = base64ByteLength(base64);
       if (exactSize > TITAN_MAX_BYTES) {
         setError('File is too large (over 32 MB).');
@@ -270,6 +281,23 @@ export function TitanSection({
       </View>
     </ScrollView>
   );
+}
+
+async function pickBrowserFile(): Promise<{ name: string; type: string; size: number; uri: string; base64: string } | null> {
+  const file = await new Promise<globalThis.File | null>((resolve) => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.onchange = () => resolve(input.files?.[0] ?? null);
+    input.oncancel = () => resolve(null);
+    input.click();
+  });
+  if (!file) return null;
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  let binary = '';
+  for (let start = 0; start < bytes.length; start += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(start, Math.min(start + 0x8000, bytes.length)));
+  }
+  return { name: file.name, type: file.type, size: file.size, uri: '', base64: btoa(binary) };
 }
 
 function formatBytes(n: number): string {

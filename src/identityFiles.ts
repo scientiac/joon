@@ -1,8 +1,22 @@
-import { Directory, File } from 'expo-file-system';
+import { Platform } from 'react-native';
+import type { Directory as NativeDirectory } from 'expo-file-system';
+
+const nativeFiles = () => require('expo-file-system') as typeof import('expo-file-system');
 
 /** Save an identity (certificate + private key, PEM) to a folder the user picks. */
 export async function exportToFile(name: string, pem: string): Promise<string | null> {
-  let dir: Directory;
+  if (Platform.OS === 'web') {
+    const blob = new Blob([pem], { type: 'application/x-pem-file' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `${name.replace(/[^\w.-]+/g, '_').replace(/^_+|_+$/g, '') || 'identity'}.pem`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    return link.download;
+  }
+  const { Directory } = nativeFiles();
+  let dir: NativeDirectory;
   try {
     dir = await Directory.pickDirectoryAsync();
   } catch {
@@ -19,10 +33,29 @@ export async function exportToFile(name: string, pem: string): Promise<string | 
  * Returns null when the picker is dismissed.
  */
 export async function importFromFiles(): Promise<{ cert: string; key: string } | null> {
-  const picked = await File.pickFileAsync({ multipleFiles: true });
-  if (picked.canceled) return null;
-  const text = (await Promise.all(picked.result.map((f) => f.text()))).join('\n');
+  let text: string;
+  if (Platform.OS === 'web') {
+    const files = await pickBrowserFiles();
+    if (!files.length) return null;
+    text = (await Promise.all(files.map((f) => f.text()))).join('\n');
+  } else {
+    const { File } = nativeFiles();
+    const picked = await File.pickFileAsync({ multipleFiles: true });
+    if (picked.canceled) return null;
+    text = (await Promise.all(picked.result.map((f) => f.text()))).join('\n');
+  }
   return pemParts(text, 'Pick both files together.');
+}
+
+function pickBrowserFiles(): Promise<globalThis.File[]> {
+  return new Promise((resolve) => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = '.pem,.crt,.cer,.key,text/plain,application/x-pem-file';
+    input.multiple = true;
+    input.onchange = () => resolve(Array.from(input.files ?? []));
+    input.click();
+  });
 }
 
 /**

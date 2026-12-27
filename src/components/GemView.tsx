@@ -3,6 +3,7 @@ import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { forwardRef, memo, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import {
   Image,
+  Platform,
   Pressable,
   RefreshControl,
   StyleSheet,
@@ -59,6 +60,7 @@ type Props = {
   onLink: (href: string) => void;
   onInputRequest?: (url: string, prompt: string) => void;
   onLinkMenu: (href: string, label: string, at: { x: number; y: number }) => void; // at: where the finger is
+  onPageMenu?: (at: { x: number; y: number }) => void; // browser context menu on page content
   onSelectText?: (lineIndex?: number) => void; // long-press on text: switch to whole-page text selection
   onSaveFile: (line: FileLine) => void;
   onAddToFeed?: (url: string) => void;
@@ -205,6 +207,7 @@ export const GemView = memo(
       onLink,
       onInputRequest,
       onLinkMenu,
+      onPageMenu,
       onSaveFile,
       onAddToFeed,
       feedChip,
@@ -240,6 +243,18 @@ export const GemView = memo(
         onFits(fits);
       }
     };
+
+    const webContextMenu = Platform.OS === 'web' && onPageMenu
+      ? {
+          onContextMenu: (event: any) => {
+            event.preventDefault?.();
+            onPageMenu({
+              x: event.clientX ?? event.nativeEvent?.pageX ?? 0,
+              y: event.clientY ?? event.nativeEvent?.pageY ?? 0,
+            });
+          },
+        }
+      : {};
     // Following: at the bottom when the page last stopped scrolling (a stream starts there).
     const atEnd = useRef(true);
     const atEndSV = useSharedValue(1);
@@ -463,7 +478,7 @@ export const GemView = memo(
             onMomentumScrollEnd={onMomentumScrollEnd}
             onTouchCancel={onTouchCancel}
             scrollEventThrottle={16}
-            contentContainerStyle={[styles.content, contentStyle]}
+            contentContainerStyle={[styles.content, Platform.OS === 'web' && styles.webPageContent, contentStyle]}
             onLayout={(e) => {
               viewH.current = e.nativeEvent.layout.height;
               reportFits();
@@ -493,7 +508,7 @@ export const GemView = memo(
             }
           >
             <PreScroll style={styles.gopherPageScroll} label="Gopher page" tabSwipeGesture={ctx.tabSwipeGesture}>
-              <View style={[styles.gopherPageWrap, { backgroundColor: t.surface, borderColor: t.border }]}>
+              <View style={[styles.gopherPageWrap, Platform.OS === 'web' && styles.webPreBlock, { backgroundColor: t.surface, borderColor: t.border }]}>
                 {lines.map((item, index) => (
                   <GopherRow key={index} line={item} index={index} ctx={ctx} />
                 ))}
@@ -523,7 +538,10 @@ export const GemView = memo(
       ) : undefined;
 
     return (
-      <Animated.View style={[styles.fill, { opacity: ready || showWhileRestoring ? 1 : 0 }, viewportOcclusionStyle]}>
+      <Animated.View
+        {...webContextMenu}
+        style={[styles.fill, { opacity: ready || showWhileRestoring ? 1 : 0 }, viewportOcclusionStyle]}
+      >
         <Animated.FlatList
           ref={list as any}
           data={displayItems}
@@ -532,7 +550,7 @@ export const GemView = memo(
           keyExtractor={(item) => (item.kind === 'quoteGroup' ? `q-${item.entries[0].index}` : String(item.index))}
           onScroll={onScroll}
           scrollEventThrottle={16}
-          contentContainerStyle={[styles.content, contentStyle]}
+          contentContainerStyle={[styles.content, Platform.OS === 'web' && styles.webPageContent, contentStyle]}
           contentOffset={restoreY ? { x: 0, y: restoreY } : undefined}
           renderItem={renderItem}
           initialNumToRender={hasAnsiArt ? Math.min(displayItems.length, 500) : restoreY ? 200 : 24}
@@ -612,6 +630,7 @@ function PreScroll({
   children: React.ReactNode;
 }) {
   const ref = useAnimatedRef<Animated.ScrollView>();
+  const [viewportWidth, setViewportWidth] = useState(0);
   const x = useSharedValue(0);
   const start = useSharedValue(0);
   const max = useSharedValue(0);
@@ -650,15 +669,16 @@ function PreScroll({
       if (!e.canceled && max.get() > 1) x.set(withDecay({ velocity: -e.velocityX, clamp: [0, max.get()] }));
     },
   });
-  return (
-    <GestureDetector gesture={pan}>
+  const scrollView = (
       <Animated.ScrollView
         ref={ref}
         horizontal
-        scrollEnabled={false} // the pan above does the scrolling
+        scrollEnabled={Platform.OS === 'web'} // browsers own two-finger/trackpad horizontal scrolling
         showsHorizontalScrollIndicator={false}
+        contentContainerStyle={Platform.OS === 'web' ? { width: '100%', minWidth: '100%', flexGrow: 1, alignItems: 'stretch' } as any : undefined}
         onLayout={(e) => {
           const w = e.nativeEvent.layout.width;
+          if (Platform.OS !== 'web') setViewportWidth((prev) => (Math.abs(prev - w) < 0.5 ? prev : w));
           viewW.set(w);
           max.set(Math.max(0, contentW.get() - w));
         }}
@@ -666,13 +686,15 @@ function PreScroll({
           contentW.set(w);
           max.set(Math.max(0, w - viewW.get()));
         }}
-        style={style}
+        style={Platform.OS === 'web' ? [style, { width: '100%', minWidth: 0, alignSelf: 'stretch', overflowX: 'auto', overflowY: 'hidden', touchAction: 'pan-x pan-y', overscrollBehaviorX: 'contain' } as any] : style}
         accessibilityLabel={label}
       >
-        {children}
+        {/* RN Web gives horizontal scroll content an intrinsic width. Pin its floor to
+            the visible page column so short pre blocks still fill the reading width. */}
+        <View style={Platform.OS === 'web' ? { width: 'max-content' as any, minWidth: '100%', alignSelf: 'stretch' } : { minWidth: viewportWidth }}>{children}</View>
       </Animated.ScrollView>
-    </GestureDetector>
   );
+  return Platform.OS === 'web' ? scrollView : <GestureDetector gesture={pan}>{scrollView}</GestureDetector>;
 }
 
 // Material 3 type scale: headline/title roles for headings, bodyLarge for text (5 levels for Scrolltext/Markdown).
@@ -689,6 +711,22 @@ const HEADINGS = {
 function monoMetrics(t: Theme) {
   const fontSize = 14 * t.scale;
   return { fontSize, lineHeight: Math.floor(fontSize * 1.31) };
+}
+
+function contextPoint(event: any) {
+  const native = event.nativeEvent ?? event;
+  return { x: native.clientX ?? native.pageX ?? 0, y: native.clientY ?? native.pageY ?? 0 };
+}
+
+function webLinkContextMenu(ctx: Ctx, href: string, label: string): object {
+  if (Platform.OS !== 'web') return {};
+  return {
+    onContextMenu: (event: any) => {
+      event.preventDefault?.();
+      event.stopPropagation?.();
+      ctx.onLinkMenu(href, label, contextPoint(event));
+    },
+  };
 }
 
 function GopherRow({ line, index, ctx }: { line: Line; index: number; ctx: Ctx }) {
@@ -721,7 +759,7 @@ function GopherRow({ line, index, ctx }: { line: Line; index: number; ctx: Ctx }
       <Text
         numberOfLines={1}
         ellipsizeMode="clip"
-        style={[styles.gopherLineText, { color: isLink ? t.accent : t.fg, fontSize, lineHeight: h }, isVisited && styles.visited]}
+        style={[styles.gopherLineText, { color: isLink ? t.accent : t.fg, fontSize, lineHeight: h }, Platform.OS === 'web' && styles.webPreformattedBlock, isVisited && styles.visited]}
       >
         {hasAnsi(text) ? <Ansi text={shown} t={t} /> : <Highlight text={shown} find={ctx.find} index={index} t={t} />}
       </Text>
@@ -731,6 +769,7 @@ function GopherRow({ line, index, ctx }: { line: Line; index: number; ctx: Ctx }
   if (isLink) {
     return (
       <Pressable
+        {...(webLinkContextMenu(ctx, href, stripAnsi(line.label)) as any)}
         onPress={() => ctx.onLink(href)}
         onLongPress={(e) => {
           hapticTick();
@@ -739,7 +778,7 @@ function GopherRow({ line, index, ctx }: { line: Line; index: number; ctx: Ctx }
         android_ripple={{ color: t.ripple }}
         accessibilityRole="link"
         accessibilityHint={href}
-        style={[styles.gopherRow, { height: h }]}
+        style={[styles.gopherRow, { height: h }, Platform.OS === 'web' && styles.webPreBlock]}
       >
         {content}
       </Pressable>
@@ -747,7 +786,7 @@ function GopherRow({ line, index, ctx }: { line: Line; index: number; ctx: Ctx }
   }
 
   return (
-    <Pressable onLongPress={() => { hapticTick(); ctx.onSelectText?.(index) }} style={[styles.gopherRow, { height: h }]}>
+    <Pressable onLongPress={() => { hapticTick(); ctx.onSelectText?.(index) }} style={[styles.gopherRow, { height: h }, Platform.OS === 'web' && styles.webPreBlock]}>
       {content}
     </Pressable>
   );
@@ -840,7 +879,7 @@ const GemLine = memo(function GemLine({ line, index, ctx, media }: { line: Line;
             </Text>
           )}
           <PreScroll style={styles.gopherPageScroll} label={line.alt || undefined} tabSwipeGesture={ctx.tabSwipeGesture}>
-            <View style={[styles.preBlockWrap, { backgroundColor: t.surface, borderColor: t.border }]}>
+            <View style={[styles.preBlockWrap, Platform.OS === 'web' && styles.webPreBlock, { backgroundColor: t.surface, borderColor: t.border }]}>
               {ansi ? (
                 <AnsiBlock
                   text={line.text}
@@ -855,7 +894,7 @@ const GemLine = memo(function GemLine({ line, index, ctx, media }: { line: Line;
                   onLongPress={() => { hapticTick(); ctx.onSelectText?.(index) }}
                   textBreakStrategy="simple"
                   android_hyphenationFrequency="none"
-                  style={[styles.gopherLineText, { color: t.fg, fontSize, lineHeight, paddingHorizontal: 12 }]}
+                  style={[styles.gopherLineText, { color: t.fg, fontSize, lineHeight, paddingHorizontal: 12 }, Platform.OS === 'web' && styles.webPreformattedBlock]}
                 >
                   {hi(line.text)}
                 </Text>
@@ -866,7 +905,7 @@ const GemLine = memo(function GemLine({ line, index, ctx, media }: { line: Line;
       );
     }
     case 'welcome':
-      return <Welcome t={t} />;
+      return <Welcome t={t} onLink={ctx.onLink} />;
     case 'notice':
       return (
         <View style={[styles.notice, { backgroundColor: t.surface }]}>
@@ -1098,6 +1137,7 @@ function LinkLine({
     <View>
       <View style={styles.linkClip}>
         <Pressable
+        {...(webLinkContextMenu(ctx, href, line.label) as any)}
           onPress={() => (line.input ? ctx.onInputRequest?.(href, line.label) : ctx.onLink(href))}
           onLongPress={(e) => { hapticTick(); ctx.onLinkMenu(href, line.label, { x: e.nativeEvent.pageX, y: e.nativeEvent.pageY }) }}
           android_ripple={{ color: t.ripple }}
@@ -1165,16 +1205,40 @@ function LinkLine({
 }
 
 // The app icon's moon on a transparent layer (it fills the middle half of the image).
-const MOON = require('../../assets/android-icon-foreground.png');
+const MOON = require('../../assets/moon.png');
 
 /** The built-in new-tab page: the moon, the name, and one line of guidance. */
-function Welcome({ t }: { t: Theme }) {
+const PROTOCOL_GUIDES = [
+  ['Gemini', 'gemini://3o14.com/'],
+  ['Titan', 'gemini://transjovian.org/titan'],
+  ['Gopher', 'gopher://3o14.com/1/~scientiac'],
+  ['Gopher+', 'gopher://3o14.com/1/~scientiac'],
+  ['Gophers', 'gopher://3o14.com/1/~scientiac'],
+  ['Finger', 'finger://3o14.com/scientiac'],
+  ['Spartan', 'spartan://3o14.com/'],
+  ['Nex', 'nex://3o14.com/~scientiac'],
+  ['Guppy', 'guppy://3o14.com/'],
+  ['Scroll', 'scroll://3o14.com/'],
+  ['Misfin', 'gemini://misfin.org/specification.gmi'],
+] as const;
+
+function Welcome({ t, onLink }: { t: Theme; onLink: (url: string) => void }) {
   const { height } = useWindowDimensions();
   return (
     <View style={[styles.welcome, { minHeight: height * 0.7 }]}>
       <Image source={MOON} style={styles.welcomeMoon} accessible={false} fadeDuration={0} />
       <Text style={[styles.welcomeTitle, { color: t.fg }]}>Joon</Text>
       <Text style={[styles.welcomeText, { color: t.muted }]}>Explore the smolweb.</Text>
+      <View style={styles.protocolGuide}>
+        <Text style={[styles.protocolGuideTitle, { color: t.muted }]}>Explore a protocol</Text>
+        <View style={styles.protocolGuideLinks}>
+          {PROTOCOL_GUIDES.map(([label, url]) => (
+            <Pressable key={label} accessibilityRole="link" accessibilityLabel={`${label} protocol guide`} onPress={() => onLink(url)} style={styles.protocolGuideLink}>
+              <Text style={[styles.protocolGuideText, { color: t.accent }]}>{label}</Text>
+            </Pressable>
+          ))}
+        </View>
+      </View>
     </View>
   );
 }
@@ -1576,7 +1640,7 @@ const AnsiBlock = memo(function AnsiBlock({
   const parsed = useMemo(() => parseAnsiBlock(text, t.dark), [text, t.dark]);
   const resolveStyle = useMemo(() => makeAnsiStyleResolver(t), [t]);
   const lineStyle = useMemo(
-    () => [styles.gopherLineText, { color: t.fg, fontSize, lineHeight }],
+    () => [styles.gopherLineText, { color: t.fg, fontSize, lineHeight }, Platform.OS === 'web' && styles.webPreformatted],
     [t.fg, fontSize, lineHeight],
   );
   const handleLongPress = useCallback(() => { hapticTick(); onSelectText?.(index) }, [onSelectText, index]);
@@ -1608,8 +1672,8 @@ const AnsiBlock = memo(function AnsiBlock({
   }, [parsed, lineStyle, t.monochromeEmoji, resolveStyle]);
 
   return (
-    <Pressable onLongPress={handleLongPress} style={styles.preBlockPad}>
-      <Text style={lineStyle} textBreakStrategy="simple" android_hyphenationFrequency="none">
+    <Pressable onLongPress={handleLongPress} style={[styles.preBlockPad, Platform.OS === 'web' && styles.webPreBlock]}>
+      <Text style={[lineStyle, Platform.OS === 'web' && styles.webPreformattedBlock]} textBreakStrategy="simple" android_hyphenationFrequency="none">
         {content}
       </Text>
     </Pressable>
@@ -1628,6 +1692,11 @@ const styles = StyleSheet.create({
   welcomeMoon: { width: 192, height: 192, marginVertical: -44 }, // moon is ~96 px; trim the transparent margin
   welcomeTitle: { fontSize: 28, fontWeight: '400' },
   welcomeText: { fontSize: 15, lineHeight: 22, textAlign: 'center' },
+  protocolGuide: { alignSelf: 'center', width: '100%', maxWidth: 540, marginTop: 24, gap: 8 },
+  protocolGuideTitle: { fontSize: 14, textAlign: 'center' },
+  protocolGuideLinks: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', columnGap: 14, rowGap: 3, maxWidth: 460, alignSelf: 'center' },
+  protocolGuideLink: { paddingHorizontal: 2, paddingVertical: 3, alignItems: 'center', justifyContent: 'center' },
+  protocolGuideText: { fontSize: 15, fontWeight: '500', textAlign: 'center' },
   content: { paddingHorizontal: 20 },
   linkClip: { borderRadius: 12, overflow: 'hidden', marginHorizontal: -8 },
   link: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 6, paddingHorizontal: 8 },
@@ -1709,6 +1778,34 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
     paddingVertical: 10,
   },
+  webPreformatted: {
+    whiteSpace: 'pre',
+    wordBreak: 'normal',
+    overflowWrap: 'normal',
+  } as any,
+  webPreformattedBlock: {
+    display: 'block',
+    whiteSpace: 'pre',
+    wordBreak: 'normal',
+    overflowWrap: 'normal',
+    flexShrink: 0,
+    width: 'max-content',
+    minWidth: '100%',
+    maxWidth: 'none',
+  } as any,
+  webPageContent: {
+    width: '100%',
+    minWidth: '100%',
+    alignSelf: 'stretch',
+    boxSizing: 'border-box',
+  } as any,
+  webPreBlock: {
+    width: 'max-content',
+    minWidth: '100%',
+    maxWidth: 'none',
+    flexShrink: 0,
+    alignSelf: 'stretch',
+  } as any,
   preBlockPad: { paddingHorizontal: 12 },
   inlineWrap: { marginVertical: 6 },
   inlineAlt: { fontSize: 12, marginBottom: 4, marginLeft: 4 },

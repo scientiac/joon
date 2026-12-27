@@ -1,4 +1,5 @@
 import Constants from 'expo-constants';
+import { Platform } from 'react-native';
 import GeminiSocket, { type RawResponse } from '../modules/gemini-socket';
 import { log } from './log';
 import { verifyCert } from './tofu';
@@ -45,10 +46,32 @@ export const transport = GeminiSocket ? 'native' : 'proxy';
 log.info(`transport=${transport} metro=${Constants.expoConfig?.hostUri ?? '(none)'}`);
 
 export function proxyBase(): string {
+  // A browser cannot reach Metro's in-process bridge. The web build talks to the
+  // separately deployed C proxy; Expo Go keeps using the bridge below.
+  if (Platform.OS === 'web') {
+    return (process.env.EXPO_PUBLIC_PROXY_URL || 'http://localhost:8765').replace(/\/$/, '');
+  }
   // hostUri is the Metro server as the phone sees it, e.g. "192.168.1.5:8081"
   // (or a tunnel host). Metro serves the dev bridge at /__gemini.
   const host = Constants.expoConfig?.hostUri ?? 'localhost:8081';
   return `http://${host}/__gemini`;
+}
+
+/** HTTPS-hosted web builds must declare loopback requests for current browsers. */
+export function proxyFetch(endpoint: string, init: RequestInit = {}): Promise<Response> {
+  let targetAddressSpace: 'loopback' | undefined;
+  try {
+    const target = new URL(endpoint);
+    const host = target.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    if (target.protocol === 'http:' &&
+        (host === 'localhost' || host === '::1' || /^127(?:\.\d{1,3}){3}$/.test(host))) {
+      targetAddressSpace = 'loopback';
+    }
+  } catch {
+    // Let fetch produce its usual invalid-URL error.
+  }
+  const localOptions = targetAddressSpace ? { targetAddressSpace } : {};
+  return fetch(endpoint, { ...init, ...localOptions } as RequestInit);
 }
 
 export async function bridgePost(
@@ -56,20 +79,25 @@ export async function bridgePost(
   payload: object,
 ): Promise<{ res: Response; text: string; endpoint: string }> {
   const endpoint = `${proxyBase()}${path}`;
+  const token = process.env.EXPO_PUBLIC_PROXY_TOKEN;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 45000);
   let res: Response;
   try {
-    res = await fetch(endpoint, {
+    res = await proxyFetch(endpoint, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
       body: JSON.stringify(payload),
       signal: controller.signal,
     });
     return { res, text: await res.text(), endpoint };
   } catch (e: any) {
-    if (e?.name === 'AbortError') throw new Error('Timed out waiting for dev bridge.');
-    throw new Error(`Can't reach dev bridge at ${endpoint}: ${String(e)}`);
+    const service = Platform.OS === 'web' ? 'proxy' : 'dev bridge';
+    if (e?.name === 'AbortError') throw new Error(`Timed out waiting for ${service}.`);
+    throw new Error(`Can't reach ${service} at ${endpoint}: ${String(e)}`);
   } finally {
     clearTimeout(timer);
   }
@@ -94,6 +122,32 @@ async function rawRequest(
     } finally {
       sub?.remove();
     }
+  }
+  if (Platform.OS === 'web') {
+    const { res, text, endpoint } = await bridgePost('/fetch', { url, ...identity });
+    let json: any;
+    try {
+      json = JSON.parse(text);
+    } catch {
+      json = null;
+    }
+    if (json?.error) throw new Error(`Proxy: ${json.error}`);
+    if (!res.ok || typeof json?.header !== 'string' || typeof json?.bodyBase64 !== 'string') {
+      throw new Error(`Unexpected reply from proxy (${res.status}) at ${endpoint}.`);
+    }
+    const meta = /^\d{2}\s+(.*)$/.exec(json.header)?.[1] ?? '';
+    const mime = meta.split(';', 1)[0].trim().toLowerCase();
+    const isText = mime.startsWith('text/') || mime === 'application/json' || mime.endsWith('+json');
+    const extra = { streamId: json.streamId ?? null, certFingerprint: json.certFingerprint ?? null, certExpires: json.certExpires ?? null };
+    if (!isText) return { header: json.header, body: '', bodyBase64: json.bodyBase64, ...extra };
+    const charset = /charset\s*=\s*["']?([^;\s"']+)/i.exec(meta)?.[1] ?? 'utf-8';
+    let body: string;
+    try {
+      body = new TextDecoder(charset).decode(Uint8Array.from(atob(json.bodyBase64), (c) => c.charCodeAt(0)));
+    } catch {
+      body = new TextDecoder().decode(Uint8Array.from(atob(json.bodyBase64), (c) => c.charCodeAt(0)));
+    }
+    return { header: json.header, body, ...extra };
   }
   const { res, text, endpoint } = await bridgePost('', { url, ...identity });
   log.info(`bridge ${res.status} ${res.headers.get('content-type')} ${text.length}B from ${endpoint}`);
@@ -161,6 +215,19 @@ export function resolveUrl(href: string, base: string): string {
 /** RSA-2048 private key (PKCS#8 PEM), generated natively or by the dev bridge. */
 export async function generateKey(): Promise<string> {
   if (GeminiSocket) return GeminiSocket.generateKey();
+  if (Platform.OS === 'web') {
+    if (!globalThis.crypto?.subtle) throw new Error('Key generation requires HTTPS or localhost.');
+    const pair = await globalThis.crypto.subtle.generateKey(
+      { name: 'RSASSA-PKCS1-v1_5', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' },
+      true,
+      ['sign', 'verify'],
+    );
+    const der = new Uint8Array(await globalThis.crypto.subtle.exportKey('pkcs8', pair.privateKey));
+    let binary = '';
+    for (const byte of der) binary += String.fromCharCode(byte);
+    const base64 = btoa(binary).match(/.{1,64}/g)?.join('\n') ?? '';
+    return `-----BEGIN PRIVATE KEY-----\n${base64}\n-----END PRIVATE KEY-----\n`;
+  }
   const { res, text } = await bridgePost('/keygen', {});
   const json = JSON.parse(text);
   if (!res.ok || !json.key) throw new Error(json.error ?? `Key generation failed. ${RESTART_HINT}`);

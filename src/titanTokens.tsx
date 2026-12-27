@@ -1,8 +1,8 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { getRandomBytes } from 'expo-crypto';
-import * as SecureStore from 'expo-secure-store';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { parse } from './url';
+import { privateStore } from './privateStore';
 
 /**
  * Per-site Titan upload tokens. Values live in the OS keystore-backed SecureStore
@@ -80,7 +80,7 @@ export function TitanTokensProvider({ children }: { children: ReactNode }) {
       await Promise.all(
         Object.entries(index).map(async ([root, id]) => {
           try {
-            const val = await SecureStore.getItemAsync(itemKey(id));
+            const val = await privateStore.getItemAsync(itemKey(id));
             if (val) loaded[root] = val;
           } catch {}
         }),
@@ -126,7 +126,7 @@ export function TitanTokensProvider({ children }: { children: ReactNode }) {
       indexRef.current = nextIndex;
       tokensRef.current = nextTokens;
       setTokens(nextTokens);
-      if (existingId) await SecureStore.deleteItemAsync(itemKey(existingId)).catch(() => {});
+      if (existingId) await privateStore.deleteItemAsync(itemKey(existingId)).catch(() => {});
       await AsyncStorage.setItem(INDEX_KEY, JSON.stringify(nextIndex)).catch(() => {});
       return;
     }
@@ -137,7 +137,7 @@ export function TitanTokensProvider({ children }: { children: ReactNode }) {
     indexRef.current = nextIndex;
     tokensRef.current = nextTokens;
     setTokens(nextTokens);
-    await SecureStore.setItemAsync(itemKey(id), cleaned);
+    await privateStore.setItemAsync(itemKey(id), cleaned);
     await AsyncStorage.setItem(INDEX_KEY, JSON.stringify(nextIndex)).catch(() => {});
   }, []);
 

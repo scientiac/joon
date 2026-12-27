@@ -4,6 +4,7 @@ import { GestureDetector, type PanGesture } from 'react-native-gesture-handler';
 import {
   ActivityIndicator,
   Keyboard,
+  Platform,
   Pressable,
   StyleSheet,
   Text,
@@ -77,7 +78,7 @@ const FADE: CSSTransitionProperties = {
 
 export type SiteHome = { url: string; label: string; current?: boolean };
 
-type Props = {
+export type NavigatorProps = {
   tabSwipeGesture: PanGesture;
   t: Theme;
   open: boolean;
@@ -131,6 +132,8 @@ type Props = {
   searchEngine: string;
   canForward: boolean;
   onForward: () => void;
+  canBack: boolean;
+  onBack: () => void;
   atHome: boolean;
   onHome: () => void;
   toast?: Toast;
@@ -161,6 +164,8 @@ type Props = {
 };
 
 export type { Toast } from './Toast';
+
+type Props = NavigatorProps;
 
 /**
  * The navigator: the single place every control lives.
@@ -339,6 +344,40 @@ export const Navigator = memo(function Navigator(p: Props) {
     p.onTouchClose();
   };
 
+  // The full-screen press catcher prevents web pages from receiving scroll
+  // gestures. Observe outside clicks and scroll intent at the document instead.
+  useEffect(() => {
+    if (Platform.OS !== 'web' || !open || section === 'input' || typeof document === 'undefined') return;
+    const insideNavigator = (event: Event) => {
+      const target = event.target as HTMLElement | null;
+      if (target?.closest?.('#joon-navigator')) return true;
+      // Some RN Web text/icon nodes are not descendants of the nativeID wrapper in
+      // the composed event path. Treat the visible pill itself as inside by bounds.
+      const peel = document.getElementById('joon-navigator-peel');
+      if (!peel) return false;
+      const rect = peel.getBoundingClientRect();
+      const point = event as MouseEvent;
+      return point.clientX >= rect.left && point.clientX <= rect.right && point.clientY >= rect.top && point.clientY <= rect.bottom;
+    };
+    const onOutsideClick = (event: MouseEvent) => {
+      if (insideNavigator(event)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      p.onClose();
+    };
+    const onOutsideScroll = (event: Event) => {
+      if (!insideNavigator(event)) p.onClose();
+    };
+    document.addEventListener('click', onOutsideClick, true);
+    document.addEventListener('wheel', onOutsideScroll, { capture: true, passive: true });
+    document.addEventListener('touchmove', onOutsideScroll, { capture: true, passive: true });
+    return () => {
+      document.removeEventListener('click', onOutsideClick, true);
+      document.removeEventListener('wheel', onOutsideScroll, true);
+      document.removeEventListener('touchmove', onOutsideScroll, true);
+    };
+  }, [open, section, p.onClose]);
+
   // Whole navigator: tucks away on scroll; rides the keyboard frame by frame.
   const liftStyle = useAnimatedStyle(() => ({
     transform: [{ translateY: -Math.max(0, keyboard.height.get() + 12 - navBottom) }],
@@ -413,7 +452,7 @@ export const Navigator = memo(function Navigator(p: Props) {
       <Animated.View
         // While answering, let the page receive drags so the user can scroll for context.
         // Page links still close the navigator through their normal navigation action.
-        pointerEvents={open && section !== 'input' ? 'auto' : 'none'}
+        pointerEvents={open && section !== 'input' && Platform.OS !== 'web' ? 'auto' : 'none'}
         style={StyleSheet.absoluteFill}
       >
         <Pressable
@@ -425,11 +464,12 @@ export const Navigator = memo(function Navigator(p: Props) {
       </Animated.View>
 
       <Animated.View
+        nativeID="joon-navigator"
         style={[styles.anchor, { bottom: p.bottom, left: insets.left, right: insets.right }, anchorStyle]}
         pointerEvents="box-none"
       >
         <GestureDetector gesture={p.tabSwipeGesture}>
-        <Animated.View style={[styles.peel, { backgroundColor: t.chrome }, peelStyle]}>
+        <Animated.View nativeID="joon-navigator-peel" style={[styles.peel, { backgroundColor: t.chrome }, peelStyle]}>
           {/* Control row: laid out at full width, anchored right, uncovered as the peel grows. */}
           <View style={[styles.row, { width: W }]}>
             <Animated.View
@@ -583,14 +623,14 @@ export const Navigator = memo(function Navigator(p: Props) {
                 active={open && section === 'settings'}
                 onPress={open ? () => p.onSection('settings') : p.onOpen}
               >
-                <Animated.View style={[styles.icon, compassStyle]}>
+                <Animated.View pointerEvents="none" style={[styles.icon, compassStyle]}>
                   {p.loading ? (
                     <ActivityIndicator color={t.accent} />
                   ) : (
                     <Ionicons name="compass-outline" size={24} color={t.accent} />
                   )}
                 </Animated.View>
-                <Animated.View style={[styles.icon, gearStyle]}>
+                <Animated.View pointerEvents="none" style={[styles.icon, gearStyle]}>
                   <Ionicons
                     name="settings-outline"
                     size={20}
@@ -783,6 +823,17 @@ export const Navigator = memo(function Navigator(p: Props) {
   );
 });
 
+function webClickAction(onPress: () => void, disabled?: boolean): object {
+  if (Platform.OS !== 'web') return {};
+  return {
+    onClick: (event: any) => {
+      if (disabled) return;
+      event.stopPropagation?.();
+      onPress();
+    },
+  };
+}
+
 function RoundButton({
   t,
   label,
@@ -801,8 +852,10 @@ function RoundButton({
   const [pressed, setPressed] = useState(false);
   return (
     <Pressable
+      {...webClickAction(onPress, disabled)}
+      style={Platform.OS === 'web' ? ({ cursor: 'pointer' } as any) : undefined}
       pressRetentionOffset={RETAIN}
-      onPress={onPress}
+      onPress={Platform.OS === 'web' ? undefined : onPress}
       onPressIn={() => setPressed(true)}
       onPressOut={() => setPressed(false)}
       disabled={disabled}
@@ -834,16 +887,23 @@ function TabCount({
 }) {
   return (
     <Pressable
+      {...webClickAction(onPress, disabled)}
       pressRetentionOffset={RETAIN}
-      onPress={onPress}
+      onPress={Platform.OS === 'web' ? undefined : onPress}
       disabled={disabled}
       hitSlop={4}
       android_ripple={{ color: t.ripple, borderless: true, radius: 18 }}
       accessibilityRole="button"
       accessibilityLabel={`${count} ${count === 1 ? 'tab' : 'tabs'}`}
-      style={styles.pillButton}
+      style={[styles.pillButton, Platform.OS === 'web' ? ({ cursor: 'pointer' } as any) : undefined]}
     >
-      <Ionicons name="copy-outline" size={18} color={t.muted} />
+      <Ionicons
+        {...webClickAction(onPress, disabled)}
+        name="copy-outline"
+        size={18}
+        color={t.muted}
+        style={Platform.OS === 'web' ? ({ cursor: 'pointer' } as any) : undefined}
+      />
     </Pressable>
   );
 }
@@ -864,16 +924,23 @@ function PillButton({
 }) {
   return (
     <Pressable
+      {...webClickAction(onPress, disabled)}
       pressRetentionOffset={RETAIN}
-      onPress={onPress}
+      onPress={Platform.OS === 'web' ? undefined : onPress}
       disabled={disabled}
       hitSlop={4}
       android_ripple={{ color: t.ripple, borderless: true, radius: 18 }}
       accessibilityRole="button"
       accessibilityLabel={label}
-      style={styles.pillButton}
+      style={[styles.pillButton, Platform.OS === 'web' ? ({ cursor: 'pointer' } as any) : undefined]}
     >
-      <Ionicons name={icon} size={19} color={t.muted} />
+      <Ionicons
+        {...webClickAction(onPress, disabled)}
+        name={icon}
+        size={19}
+        color={t.muted}
+        style={Platform.OS === 'web' ? ({ cursor: 'pointer' } as any) : undefined}
+      />
     </Pressable>
   );
 }
@@ -893,11 +960,14 @@ const styles = StyleSheet.create({
   // scroll views, text fields) inside their parents' bounds. A 0×0 anchor made the
   // navigator's native controls dead while JS Pressables still worked. box-none
   // lets touches outside the peel fall through to the page.
-  anchor: { position: 'absolute', left: 0, right: 0, top: 0 },
+  // Keep the floating controls above page panels on web, where elevation does not
+  // create a stacking layer and a transformed page can otherwise eat their clicks.
+  anchor: { position: 'absolute', left: 0, right: 0, top: 0, zIndex: 100000 },
   peel: {
     position: 'absolute',
     right: MARGIN,
     bottom: 0,
+    zIndex: 100000,
     overflow: 'hidden',
     elevation: 10, // floats clearly above the page (no scrim behind it)
     shadowColor: '#000',

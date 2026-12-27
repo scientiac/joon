@@ -258,6 +258,13 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
 
   const crossfade = useCallback(
     async (apply: () => void) => {
+      // view-shot's browser adapter has no html2canvas backend; apply the theme
+      // directly on web instead of attempting a capture that can never succeed.
+      if (Platform.OS === 'web') {
+        apply();
+        setSwaps((n) => n + 1);
+        return;
+      }
       if (busy.current) {
         // A change is already mid-flight: chain this one onto it.
         const previous = pending.current;

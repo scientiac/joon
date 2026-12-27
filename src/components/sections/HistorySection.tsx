@@ -1,6 +1,6 @@
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { useMemo, useState, type ReactNode } from 'react';
-import { FlatList, Pressable, Share, StyleSheet, Text, View } from 'react-native';
+import { FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
 import { addressTarget } from '../../gemini';
 import type { Bookmark } from '../../bookmarks';
 import type { Visit } from '../../history';
@@ -110,10 +110,6 @@ export function HistorySection(props: Props) {
             active={props.bookmarked}
             onPress={props.onToggleBookmark}
           />
-          {!isInternal(current) && (
-            // The system share sheet, with the page's address.
-            <Chip t={t} icon="share-outline" label="Share" onPress={() => Share.share({ message: current })} />
-          )}
           {!isInternal(current) && !props.isStream && (
             <Chip
               t={t}

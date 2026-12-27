@@ -1,4 +1,4 @@
-import { File, Paths } from 'expo-file-system';
+import { Platform } from 'react-native';
 import { parse } from './url';
 
 const IMAGE_EXT = /\.(png|jpe?g|gif|webp|bmp|avif)$/i;
@@ -269,6 +269,8 @@ let counter = 0;
 export function cacheFile(base64: string, mime: string): string {
   const type = mime.split(';')[0].trim().toLowerCase();
   const ext = EXT_FOR[type] ?? type.split('/')[1]?.replace(/[^a-z0-9]/g, '') ?? 'bin';
+  if (Platform.OS === 'web') return dataUri(base64, type);
+  const { File, Paths } = require('expo-file-system') as typeof import('expo-file-system');
   const file = new File(Paths.cache, `joon-${Date.now()}-${counter++}.${ext}`);
   file.writeSync(base64, { encoding: 'base64' });
   return file.uri;

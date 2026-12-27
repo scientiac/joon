@@ -8,7 +8,7 @@ import {
   BackHandler,
   Keyboard,
   Linking,
-  Share,
+  Platform,
   StyleSheet,
   Text,
   View,
@@ -1302,6 +1302,10 @@ function Browser({ home }: { home: string }) {
     (href: string, label: string, at: { x: number; y: number }) => setMenu({ href, label, at }),
     [],
   );
+  const pageMenu = useCallback(
+    (at: { x: number; y: number }) => setMenu({ href: pageUrl, label: 'Page', at, page: true }),
+    [pageUrl],
+  );
 
   // Saved files land in the remembered downloads folder (Settings → Downloads changes it).
   // `quiet`: the caller shows its own confirmation (the image viewer covers the toasts).
@@ -1475,6 +1479,18 @@ function Browser({ home }: { home: string }) {
   const exitSelect = useCallback(() => {
     setSelectAt(null);
   }, []);
+  useEffect(() => {
+    if (Platform.OS !== 'web' || !selectAt || typeof document === 'undefined') return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      event.stopPropagation();
+      setMenu(null);
+      exitSelect();
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [selectAt, exitSelect]);
 
   /** Stop a slow load: abandon the request and keep the page you're on. */
   const stopLoading = useCallback(() => {
@@ -2441,7 +2457,9 @@ function Browser({ home }: { home: string }) {
   });
   const gestureAvailable = !viewer && !menu && selectAt === null && !splitOn && !tabHandoff;
   const pan = usePanGesture(makeTabPanConfig(settings.pageSwipes && gestureAvailable, false));
-  const navigatorPan = usePanGesture(makeTabPanConfig(gestureAvailable && section === 'none', true));
+  // Gesture Handler's web pan can claim pointer clicks before nested Pressables
+  // receive them. Browser users use the visible tab controls instead.
+  const navigatorPan = usePanGesture(makeTabPanConfig(Platform.OS !== 'web' && gestureAvailable && section === 'none', true));
   const stripStyle = useAnimatedStyle(() => ({ transform: [{ translateX: pageX.get() }] }));
 
   // Stable props for the (memoized) navigator: no re-render unless something it shows changed.
@@ -3058,6 +3076,7 @@ function Browser({ home }: { home: string }) {
                     onLink={live ? navigate : noop}
                     onInputRequest={live ? openProtocolInput : undefined}
                     onLinkMenu={live ? linkMenu : noop}
+                    onPageMenu={live ? pageMenu : undefined}
                     onSaveFile={live ? saveFile : noop}
                     onAddToFeed={live ? handleAddToFeed : undefined}
                     feedChip={live ? feedChip : undefined}
@@ -3160,6 +3179,7 @@ function Browser({ home }: { home: string }) {
               initialLine={selectAt.line}
               initialText={selectAt.text}
               contentStyle={contentStyle}
+              onPageMenu={pageMenu}
               onDone={exitSelect}
             />
           </Animated.View>
@@ -3261,6 +3281,8 @@ function Browser({ home }: { home: string }) {
         searchEngine={settings.searchEngine}
         canForward={forward.length > 0}
         onForward={goForward}
+        canBack={back.length > 0}
+        onBack={goBack}
         atHome={pageUrl === home}
         onHome={goHome}
         toast={toast ?? undefined}
@@ -3302,16 +3324,16 @@ function Browser({ home }: { home: string }) {
           t={t}
           target={menu}
           bookmarked={bookmarks.urls.has(menu.href)}
-          onNewTab={isBrowsable(menu.href) ? () => newTab(menu.href, activeTab) : undefined}
+          onNewTab={!menu.page && isBrowsable(menu.href) ? () => newTab(menu.href, activeTab) : undefined}
           onBookmark={
-            isBrowsable(menu.href) || isTitanUrl(menu.href) ? () => bookmarks.toggle(menu.href, menu.label) : undefined
+            menu.page || isBrowsable(menu.href) || isTitanUrl(menu.href) ? () => bookmarks.toggle(menu.href, menu.label) : undefined
           }
           onAddToFeed={
             isBrowsable(menu.href) || /^https?:/i.test(menu.href) ? () => handleAddToFeed(menu.href) : undefined
           }
           onDownload={isDownloadable(menu.href) ? () => download(menu.href) : undefined}
           onCopy={() => Clipboard.setStringAsync(menu.href)}
-          onShare={() => Share.share({ message: menu.href })}
+          onSourceCode={menu.page ? () => enterSelect() : undefined}
           onClose={() => setMenu(null)}
         />
       )}

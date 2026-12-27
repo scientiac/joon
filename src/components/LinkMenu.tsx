@@ -7,7 +7,7 @@ import type { ReactNode } from 'react';
 import { FireflyIcon } from '../feed/FireflyIcon';
 import { EmojiText, RETAIN } from './m3';
 
-export type LinkTarget = { href: string; label: string; at: { x: number; y: number } };
+export type LinkTarget = { href: string; label: string; at: { x: number; y: number }; page?: boolean };
 
 type Action = { icon?: keyof typeof Ionicons.glyphMap; renderIcon?: () => ReactNode; label: string; onPress: () => void };
 
@@ -20,7 +20,7 @@ export function LinkMenu({
   onBookmark,
   onAddToFeed,
   onCopy,
-  onShare,
+  onSourceCode,
   onClose,
   onDownload,
 }: {
@@ -32,7 +32,7 @@ export function LinkMenu({
   onAddToFeed?: () => void;
   onDownload?: () => void; // images, audio, video and other files
   onCopy: () => void;
-  onShare: () => void;
+  onSourceCode?: () => void;
   onClose: () => void;
 }) {
   const actions: Action[] = [
@@ -50,8 +50,8 @@ export function LinkMenu({
       ? [{ renderIcon: () => <FireflyIcon size={20} color={t.accent} />, label: 'Add to Feed', onPress: onAddToFeed }]
       : []),
     ...(onDownload ? [{ icon: 'download-outline' as const, label: 'Download', onPress: onDownload }] : []),
+    ...(onSourceCode ? [{ icon: 'code-slash-outline' as const, label: 'Source code mode', onPress: onSourceCode }] : []),
     { icon: 'copy-outline', label: 'Copy link', onPress: onCopy },
-    { icon: 'share-outline', label: 'Share', onPress: onShare },
   ];
   // Open at the finger: below it when there's room, otherwise above; always on screen.
   const { width, height } = useWindowDimensions();
