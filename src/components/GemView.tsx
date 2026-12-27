@@ -111,6 +111,7 @@ type Ctx = Pick<
 > & {
   onImageReady?: (uri: string) => void;
   mediaRef: React.MutableRefObject<Record<string, MediaState>>;
+  mediaDimsRef: React.MutableRefObject<Record<string, { width: number; height: number }>>;
 };
 
 type QuoteEntry = { line: Extract<Line, { kind: 'quote' }>; index: number };
@@ -327,6 +328,8 @@ export const GemView = memo(
     // text rows never re-render while media loads — only MediaCard reads it directly.
     const mediaRef = useRef<Record<string, MediaState>>({});
     mediaRef.current = media;
+    // Reserve per-media dimensions so inline image rows never shift after the image appears.
+    const mediaDimsRef = useRef<Record<string, { width: number; height: number }>>({});
     // A page returning to a saved position stays invisible until it's scrolled
     // there, then fades in: no flash of the top of the page, no visible jump.
     const [ready, setReady] = useState(!restoreY);
@@ -429,8 +432,8 @@ export const GemView = memo(
     }, [onAutoMedia, triggerVisibleMedia]);
 
     const ctx = useMemo<Ctx>(
-      () => ({ t, pageHost, pageScheme, tabSwipeGesture, visited, onMedia, onAutoMedia, onView, onLink, onInputRequest, onLinkMenu, onSaveFile, onAddToFeed, find, onSelectText, inlineMedia, mediaRef, onImageReady }),
-      [t, pageHost, pageScheme, tabSwipeGesture, visited, onMedia, onAutoMedia, onView, onLink, onInputRequest, onLinkMenu, onSaveFile, onAddToFeed, find, onSelectText, inlineMedia, mediaRef, onImageReady],
+      () => ({ t, pageHost, pageScheme, tabSwipeGesture, visited, onMedia, onAutoMedia, onView, onLink, onInputRequest, onLinkMenu, onSaveFile, onAddToFeed, find, onSelectText, inlineMedia, mediaRef, mediaDimsRef, onImageReady }),
+      [t, pageHost, pageScheme, tabSwipeGesture, visited, onMedia, onAutoMedia, onView, onLink, onInputRequest, onLinkMenu, onSaveFile, onAddToFeed, find, onSelectText, inlineMedia, mediaRef, mediaDimsRef, onImageReady],
     );
     const gopherPage = lines.length > 0 && lines.every((l) => (l as any).gopher || l.kind === 'notice');
     // Keep ANSI art mounted across long scrolls so returning to it never remounts and hitches mid-fling.
@@ -1047,6 +1050,7 @@ function LinkLine({
         onMenu={(at) => ctx.onLinkMenu(href, line.label, at)}
         onView={ctx.onView}
         onAutoMedia={ctx.onAutoMedia}
+        mediaDimsRef={ctx.mediaDimsRef}
       />
     );
   }

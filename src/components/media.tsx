@@ -49,6 +49,7 @@ export function MediaCard({
   onMenu,
   onView,
   onAutoMedia,
+  mediaDimsRef,
 }: {
   t: Theme;
   kind: MediaKind;
@@ -60,6 +61,7 @@ export function MediaCard({
   onMenu: (at: { x: number; y: number }) => void;
   onView: (uri: string) => void;
   onAutoMedia?: (href: string) => void;
+  mediaDimsRef?: React.MutableRefObject<Record<string, { width: number; height: number }>>;
 }) {
   const open = media && media.state !== 'error';
   const name = fileName(href);
@@ -77,6 +79,12 @@ export function MediaCard({
     // On load error, fall through to the normal card rendering below.
     if (media?.state !== 'error') {
       const isLoading = !media || media.state === 'loading';
+      const dims = mediaDimsRef?.current?.[href];
+      // Reserve the final aspect-ratio height so the row never grows/shifts once
+      // the image decodes — content above the viewport never pushes the user down.
+      const boxStyle = dims
+        ? [styles.inlinePreviewBox, { aspectRatio: dims.width / dims.height }]
+        : styles.inlinePreviewBox;
 
       return (
         <View style={styles.inlineWrap}>
@@ -86,7 +94,7 @@ export function MediaCard({
             </Text>
           )}
           {/* Fixed-height box so the page never jumps while loading / loading stops. */}
-          <View style={[styles.inlinePreviewBox]}>
+          <View style={boxStyle}>
             {isLoading ? (
               <View style={styles.inlineSpinnerBox}>
                 <ActivityIndicator color={t.accent} style={styles.inlineLoading} />
@@ -96,6 +104,11 @@ export function MediaCard({
                 uri={media.uri}
                 style={styles.inlinePreview}
                 mutedColor={t.muted}
+                onDims={(w, h) => {
+                  if (mediaDimsRef?.current) {
+                    mediaDimsRef.current[href] = { width: w, height: h };
+                  }
+                }}
                 onPress={() => onView(media.uri)}
                 onLongPress={(e) => { Vibration.vibrate(10); onMenu({ x: e.nativeEvent.pageX, y: e.nativeEvent.pageY }) }}
               />
@@ -241,6 +254,7 @@ export function FittedImage({
   style,
   mutedColor,
   onReady,
+  onDims,
   onPress,
   onLongPress,
 }: {
@@ -248,6 +262,7 @@ export function FittedImage({
   style?: object;
   mutedColor?: Color;
   onReady?: () => void;
+  onDims?: (width: number, height: number) => void;
   onPress?: () => void;
   onLongPress?: (event: GestureResponderEvent) => void;
 }) {
@@ -257,6 +272,8 @@ export function FittedImage({
   const [displayed, setDisplayed] = useState(false);
   const readyRef = useRef(onReady);
   readyRef.current = onReady;
+  const dimsRef = useRef(onDims);
+  dimsRef.current = onDims;
   const firedFor = useRef<string | null>(null);
   const fireReady = () => {
     if (firedFor.current === key) return;
@@ -301,6 +318,7 @@ export function FittedImage({
         const r = width && height ? width / height : 1.5;
         rememberRatio(key, r);
         setRatio(r);
+        dimsRef.current?.(width, height);
       }}
       onDisplay={() => setDisplayed(true)}
       onError={() => {
