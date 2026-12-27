@@ -155,6 +155,12 @@ export function fileName(url: string): string {
 export const WELCOME_URL = 'about:welcome';
 export const isInternal = (url: string) => url.startsWith('about:');
 
+/** Public web entry point used by links that open a capsule directly in Joon. */
+export const WEB_APP_ORIGIN = 'https://joon.3o14.com';
+export function webShareUrl(url: string): string {
+  return `${WEB_APP_ORIGIN}/?url=${encodeURIComponent(url)}`;
+}
+
 /** Built-in Joon history and bookmarks pages. */
 export const HISTORY_URL = 'joon://history';
 export const HISTORY_CLEAR_URL = 'joon://history/clear';

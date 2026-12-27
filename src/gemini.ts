@@ -197,13 +197,15 @@ export function addressTarget(input: string, engine: string): { url: string; sea
   // encodeURIComponent. Decode only when that produces an absolute URI, so
   // ordinary percent-encoded path/query components stay untouched.
   const encoded = input.trim();
-  try {
-    const decoded = decodeURIComponent(encoded);
-    if (decoded !== encoded && /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(decoded)) {
-      return { url: normalizeUrl(decoded), search: false };
+  if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(encoded)) {
+    try {
+      const decoded = decodeURIComponent(encoded);
+      if (decoded !== encoded && /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(decoded)) {
+        return { url: normalizeUrl(decoded), search: false };
+      }
+    } catch {
+      // Malformed escapes remain normal address text and follow existing handling.
     }
-  } catch {
-    // Malformed escapes remain normal address text and follow existing handling.
   }
   if (isSearchQuery(input)) return { url: `${engine.split('?')[0]}?${encodeURIComponent(input.trim())}`, search: true };
   return { url: normalizeUrl(input), search: false };

@@ -124,6 +124,7 @@ import {
   isInternal,
   parse,
   visitKey,
+  webShareUrl,
   WELCOME_URL,
   withoutQuery,
 } from './src/url';
@@ -1525,9 +1526,16 @@ function Browser({ home }: { home: string }) {
     const sharedTarget = shared ? addressTarget(shared, settings.searchEngine).url : null;
     const validShared = sharedTarget && (isBrowsable(sharedTarget) || isTitanUrl(sharedTarget) || sharedTarget.toLowerCase().startsWith('misfin:')) ? sharedTarget : null;
     const unsupportedShared = sharedTarget && !validShared ? sharedTarget : null;
+    const webTargetText = Platform.OS === 'web' && typeof window !== 'undefined'
+      ? new URLSearchParams(window.location.search).get('url')
+      : null;
+    const webTarget = webTargetText ? addressTarget(webTargetText, settings.searchEngine).url : null;
+    const validWebTarget = webTarget && (isBrowsable(webTarget) || isTitanUrl(webTarget) || webTarget.toLowerCase().startsWith('misfin:')) ? webTarget : null;
+    const unsupportedWebTarget = webTarget && !validWebTarget ? webTarget : null;
+    const unsupportedTarget = unsupportedWebTarget ?? unsupportedShared;
     const opened = Linking.getInitialURL()
-      .then((u) => (u && (isBrowsable(u) || isTitanUrl(u) || u.toLowerCase().startsWith('misfin:')) ? u : validShared))
-      .catch(() => validShared);
+      .then((u) => validWebTarget ?? (u && (isBrowsable(u) || isTitanUrl(u) || u.toLowerCase().startsWith('misfin:')) ? u : validShared))
+      .catch(() => validWebTarget ?? validShared);
     Promise.all([AsyncStorage.getItem(SESSION_KEY), opened])
       .then(([raw, link]) => {
         const titanLink = link && isTitanUrl(link) ? link : null;
@@ -1538,13 +1546,13 @@ function Browser({ home }: { home: string }) {
           load(pageLink ?? home);
           if (titanLink) openTitanRef.current(titanLink);
           else if (misfinLink) openMisfinRef.current(misfinLink);
-          else if (!pageLink && unsupportedShared) {
+          else if (!pageLink && unsupportedTarget) {
             setToast({
               id: Date.now(),
-              url: unsupportedShared,
+              url: unsupportedTarget,
               icon: 'alert-circle-outline',
-              ...unsupportedProtocol(unsupportedShared),
-              full: unsupportedShared,
+              ...unsupportedProtocol(unsupportedTarget),
+              full: unsupportedTarget,
             });
           }
           return;
@@ -1565,13 +1573,13 @@ function Browser({ home }: { home: string }) {
         openEntry({ url: active.url, scrollY: active.scrollY });
         if (titanLink) openTitanRef.current(titanLink);
         else if (misfinLink) openMisfinRef.current(misfinLink);
-        else if (!pageLink && unsupportedShared) {
+        else if (!pageLink && unsupportedTarget) {
           setToast({
             id: Date.now(),
-            url: unsupportedShared,
+            url: unsupportedTarget,
             icon: 'alert-circle-outline',
-            ...unsupportedProtocol(unsupportedShared),
-            full: unsupportedShared,
+            ...unsupportedProtocol(unsupportedTarget),
+            full: unsupportedTarget,
           });
         }
       })
@@ -3334,8 +3342,8 @@ function Browser({ home }: { home: string }) {
           onDownload={isDownloadable(menu.href) ? () => download(menu.href) : undefined}
           onCopy={() => Clipboard.setStringAsync(menu.href)}
           onCopyEncoded={() => {
-            void Clipboard.setStringAsync(encodeURIComponent(menu.href)).then(() => {
-              setToast({ id: Date.now(), url: menu.href, kind: 'info', icon: 'link-outline', title: 'Encoded link copied', retry: false });
+            void Clipboard.setStringAsync(webShareUrl(menu.href)).then(() => {
+              setToast({ id: Date.now(), url: menu.href, kind: 'info', icon: 'link-outline', title: 'Joon link copied', retry: false });
             });
           }}
           onSourceCode={menu.page ? () => enterSelect() : undefined}
