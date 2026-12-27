@@ -35,8 +35,8 @@ export const Navigator = memo(function Navigator(p: NavigatorProps) {
   const narrow = dockWidth < 560;
   const rowHeight = narrow ? 108 : COLLAPSED;
   const closedControlsWidth = 86 + (p.loading ? 42 : 0);
-  const closedPillInset = 16;
-  const closedPillGap = Math.max(8, Math.min(48, screenWidth - 24 - COLLAPSED - closedControlsWidth - closedPillInset - 120));
+  const closedPillInset = 8;
+  const closedPillGap = 8;
   const pillMaxWidth = Math.max(48, Math.min(220, screenWidth - 24 - COLLAPSED - closedControlsWidth - closedPillInset - closedPillGap - 2));
   const pillTextMaxWidth = Math.max(0, pillMaxWidth - 56);
   const maxSection = Math.max(120, screenHeight - p.bottom - rowHeight - 16);
@@ -50,15 +50,13 @@ export const Navigator = memo(function Navigator(p: NavigatorProps) {
   const pillW = useSharedValue(0);
   const pillExtra = useSharedValue(0);
   const hasHome = useSharedValue(!!p.siteHome && !p.selecting ? 1 : 0);
-  const hasOffer = useSharedValue(!!p.streamOffer && !p.selecting ? 1 : 0);
   const sectionOpen = p.open && p.section !== 'none';
   const editing = p.open && p.section === 'history';
 
   useEffect(() => setAddress(p.url.startsWith('about:') ? '' : p.url), [p.url, editing]);
   useEffect(() => {
     hasHome.set(!!p.siteHome && !p.selecting ? 1 : 0);
-    hasOffer.set(!!p.streamOffer && !p.selecting ? 1 : 0);
-  }, [p.siteHome?.url, p.selecting, p.streamOffer?.label, hasHome, hasOffer]);
+  }, [p.siteHome?.url, p.selecting, hasHome]);
   useEffect(() => {
     if (p.open) openV.set(withSpring(1, SPRING));
     else {
@@ -78,7 +76,6 @@ export const Navigator = memo(function Navigator(p: NavigatorProps) {
   useAnimatedReaction(
     () => {
       if (openV.get() > 0.98) return 0;
-      if (hasOffer.get()) return pillW.get() + closedPillGap + 2;
       return hasHome.get() && p.atEnd.get() > 0.5 ? pillW.get() + closedPillGap + 2 : 0;
     },
     (target, previous) => {
@@ -87,7 +84,7 @@ export const Navigator = memo(function Navigator(p: NavigatorProps) {
     [closedPillGap],
   );
   useAnimatedReaction(
-    () => hasOffer.get() > 0.5 || (hasHome.get() > 0.5 && p.atEnd.get() > 0.5),
+    () => hasHome.get() > 0.5 && p.atEnd.get() > 0.5,
     (visible, previous) => {
       if (visible !== previous) scheduleOnRN(setPillVisible, visible);
     },
@@ -167,13 +164,21 @@ export const Navigator = memo(function Navigator(p: NavigatorProps) {
   const homePill = p.siteHome && !p.selecting ? <Pressable onLayout={(event) => pillW.set(event.nativeEvent.layout.width)} accessibilityRole="button" accessibilityLabel={p.siteHome.current ? `Scroll to top of ${p.siteHome.label}` : `Go to ${p.siteHome.label} home`} onPress={() => p.onSiteHome(p.siteHome!.url)} onLongPress={(event) => p.onSiteHomeMenu(p.siteHome!.url, p.siteHome!.label, { x: event.nativeEvent.pageX, y: event.nativeEvent.pageY })} {...({ onContextMenu: (event: MouseEvent) => { event.preventDefault(); p.onSiteHomeMenu(p.siteHome!.url, p.siteHome!.label, { x: event.pageX, y: event.pageY }); } } as any)} style={[styles.homePill, { maxWidth: pillMaxWidth }, buttonStyle, { backgroundColor: p.t.surface }]}>
     <SchemeIcon url={p.siteHome.url} size={16} color={p.t.accent} /><Text numberOfLines={1} style={[styles.homeText, { maxWidth: pillTextMaxWidth, color: p.t.fg }]}>{p.siteHome.label}</Text>
   </Pressable> : null;
-  const streamPill = p.streamOffer && !p.selecting ? <Pressable onLayout={(event) => pillW.set(event.nativeEvent.layout.width)} onPress={p.streamOffer.onPress} style={[styles.homePill, styles.streamPill, { maxWidth: pillMaxWidth }, buttonStyle, { backgroundColor: p.t.accentSoft }]}><Ionicons name="radio-outline" size={16} color={p.t.onAccentSoft} /><Text numberOfLines={1} style={[styles.homeText, { maxWidth: pillTextMaxWidth, color: p.t.onAccentSoft }]}>{p.streamOffer.label}</Text></Pressable> : null;
+  const streamOfferPill = !p.open && p.streamOffer && !p.selecting ? (
+    <Animated.View entering={FadeInUp.duration(180)} exiting={FadeOutDown.duration(140)} style={[styles.offerDock, { bottom: p.bottom + COLLAPSED + 10, maxWidth: dockWidth }]}>
+      <Pressable accessibilityRole="button" accessibilityLabel={p.streamOffer.label} onPress={p.streamOffer.onPress} style={[styles.offerPill, buttonStyle, { backgroundColor: p.t.accentSoft, maxWidth: Math.min(300, screenWidth - 48) }]}>
+        <Ionicons name="radio-outline" size={18} color={p.t.onAccentSoft} />
+        <Text numberOfLines={1} style={[styles.offerText, { color: p.t.onAccentSoft }]}>{p.streamOffer.label}</Text>
+      </Pressable>
+    </Animated.View>
+  ) : null;
   const panelStyle = [styles.panel, { backgroundColor: p.t.chrome, maxHeight: maxSection, width: dockWidth }];
 
-  return <Animated.View nativeID="joon-navigator" style={[styles.dock, { bottom: p.bottom, backgroundColor: p.t.chrome }, dockStyle]}>
+  return <>
+  <Animated.View nativeID="joon-navigator" style={[styles.dock, { bottom: p.bottom, backgroundColor: p.t.chrome }, dockStyle]}>
     <Animated.View style={[styles.row, rowWidthStyle, { height: p.open ? rowHeight : COLLAPSED, backgroundColor: p.t.chrome }, p.open && narrow && styles.narrowRow]}>
       {!p.open ? <>
-        <Animated.View style={[styles.closedPillSlot, pillStyle]} pointerEvents={pillVisible ? 'box-none' : 'none'}>{p.streamOffer ? streamPill : homePill}</Animated.View>
+        <Animated.View style={[styles.closedPillSlot, pillStyle]} pointerEvents={pillVisible ? 'box-none' : 'none'}>{homePill}</Animated.View>
         <View style={styles.closedControls}>
           {control('arrow-back', 'Back', p.onBack, false, !p.canBack)}
           {control('arrow-forward', 'Forward', p.onForward, false, !p.canForward)}
@@ -231,7 +236,9 @@ export const Navigator = memo(function Navigator(p: NavigatorProps) {
       </Pressable>
       {!expandedToast && p.toast.action && <Text onPress={p.toast.action.onPress} style={{ color: p.t.accent, padding: 8, textAlign: 'right' }}>{p.toast.action.label}</Text>}
     </View>}
-  </Animated.View>;
+  </Animated.View>
+  {streamOfferPill}
+  </>;
 });
 
 const styles = StyleSheet.create({
@@ -243,7 +250,10 @@ const styles = StyleSheet.create({
   narrowBottom: { height: 48, width: '100%', flexDirection: 'row', alignItems: 'center', gap: 3 },
   narrowAddress: { flex: 1, minWidth: 0 },
   circle: { width: COLLAPSED - 12, height: COLLAPSED - 12, borderRadius: 22, alignItems: 'center', justifyContent: 'center', backgroundColor: 'transparent' },
-  closedPillSlot: { position: 'absolute', left: 16, top: 8, flexShrink: 0, maxWidth: 240 },
+  closedPillSlot: { position: 'absolute', left: 8, top: 8, flexShrink: 0, maxWidth: 240 },
+  offerDock: { position: 'absolute', right: 12, zIndex: 1001, alignItems: 'flex-end' },
+  offerPill: { minHeight: 44, maxWidth: 300, flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 16, borderRadius: 24 },
+  offerText: { maxWidth: 240, fontSize: 15, fontWeight: '500' },
   closedControls: { width: 84, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 0, marginRight: 2 },
   control: { width: 42, height: 42, flexShrink: 0, borderRadius: 22, alignItems: 'center', justifyContent: 'center' },
   address: { flex: 1, minWidth: 0, height: 44, borderWidth: 2, borderRadius: 24, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 3, gap: 1 },
