@@ -152,6 +152,15 @@ export function SettingsSection({ t, maxHeight, onOpenFeed }: { t: Theme; maxHei
 
         <SwitchRow
           t={t}
+          label="Inline media"
+          detail="Render media as part of the page, no card header"
+          value={settings.inlineMedia}
+          disabled={!settings.autoLoadMedia}
+          onChange={(inlineMedia) => update({ inlineMedia })}
+        />
+
+        <SwitchRow
+          t={t}
           label="Swipe page to switch tabs"
           detail="Swipe the navigator to switch tabs anytime"
           value={settings.pageSwipes}

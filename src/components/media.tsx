@@ -43,6 +43,7 @@ export function MediaCard({
   href,
   label,
   media,
+  inlineMedia,
   onToggle,
   onMenu,
   onView,
@@ -52,6 +53,7 @@ export function MediaCard({
   href: string;
   label: string;
   media?: MediaState;
+  inlineMedia?: boolean;
   onToggle: () => void;
   onMenu: (at: { x: number; y: number }) => void;
   onView: (uri: string) => void;
@@ -59,6 +61,49 @@ export function MediaCard({
   const open = media && media.state !== 'error';
   const name = fileName(href);
   const subtitle = label === href || label === name ? displayUrl(href).host : name;
+
+  if (inlineMedia) {
+    const preview = media?.state === 'image' ? (
+      <FittedImage
+        uri={media.uri}
+        style={styles.inlinePreview}
+        mutedColor={t.muted}
+        onPress={() => onView(media.uri)}
+        onLongPress={(e) => onMenu({ x: e.nativeEvent.pageX, y: e.nativeEvent.pageY })}
+      />
+    ) : media?.state === 'audio' ? (
+      <AudioPlayerView
+        t={t}
+        base64={media.base64}
+        mime={media.mime}
+        autoPlay={media.autoPlay}
+        onLongPress={(e) => onMenu({ x: e.nativeEvent.pageX, y: e.nativeEvent.pageY })}
+        inline
+      />
+    ) : media?.state === 'video' ? (
+      <VideoPlayerView
+        base64={media.base64}
+        mime={media.mime}
+        mutedColor={t.muted}
+        style={styles.inlinePreview}
+        onLongPress={(e) => onMenu({ x: e.nativeEvent.pageX, y: e.nativeEvent.pageY })}
+        inline
+      />
+    ) : media?.state === 'loading' ? (
+      <ActivityIndicator color={t.accent} style={styles.inlineLoading} />
+    ) : null;
+
+    return (
+      <View style={styles.inlineWrap}>
+        {!!label && (
+          <Text style={[styles.inlineAlt, { color: t.muted }]}>
+            <EmojiText text={label} monochrome={t.monochromeEmoji} />
+          </Text>
+        )}
+        {preview}
+      </View>
+    );
+  }
 
   return (
     <View style={[styles.card, { backgroundColor: t.surface }]}>
@@ -277,6 +322,7 @@ export function VideoPlayerView({
   mutedColor?: Color;
   style?: object;
   onLongPress?: (event: GestureResponderEvent) => void;
+  inline?: boolean;
 }) {
   const uri = useMemo(() => cacheFile(base64, mime), [base64, mime]);
   const [ratio, setRatio] = useState(16 / 9);
@@ -335,12 +381,14 @@ export function AudioPlayerView({
   mime,
   autoPlay,
   onLongPress,
+  inline: inlineMode = false,
 }: {
   t: Theme;
   base64: string;
   mime: string;
   autoPlay?: boolean;
   onLongPress?: (event: GestureResponderEvent) => void;
+  inline?: boolean;
 }) {
   const uri = useMemo(() => cacheFile(base64, mime), [base64, mime]);
   const player = useAudioPlayer({ uri }, { updateInterval: 250 });
@@ -386,7 +434,7 @@ export function AudioPlayerView({
 
   const progress = status.duration > 0 ? Math.min(1, status.currentTime / status.duration) : 0;
 
-  return (
+  const playerBody = (
     <View style={styles.player}>
       <View style={styles.roundClip}>
         <Pressable
@@ -430,6 +478,14 @@ export function AudioPlayerView({
         </View>
       </View>
     </View>
+  );
+
+  return inlineMode ? (
+    playerBody
+  ) : (
+    <Animated.View entering={FadeIn.duration(200)} style={styles.playerWrap}>
+      {playerBody}
+    </Animated.View>
   );
 }
 
@@ -681,4 +737,8 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     backgroundColor: 'rgba(255,255,255,0.12)',
   },
+  inlineWrap: { marginVertical: 6 },
+  inlineAlt: { fontSize: 12, marginBottom: 4, marginLeft: 4 },
+  inlinePreview: { width: '100%', borderRadius: 12, overflow: 'hidden', marginBottom: 6 },
+  inlineLoading: { marginBottom: 6 },
 });

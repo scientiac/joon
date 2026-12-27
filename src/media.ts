@@ -1,7 +1,7 @@
 import { File, Paths } from 'expo-file-system';
 import { parse } from './url';
 
-const IMAGE_EXT = /\.(png|jpe?g|gif|webp|bmp|avif|jxl)$/i;
+const IMAGE_EXT = /\.(png|jpe?g|gif|webp|bmp|avif)$/i;
 const AUDIO_EXT = /\.(mp3|ogg|oga|opus|wav|flac|m4a|aac)$/i;
 
 export type MediaKind = 'image' | 'audio' | 'video';
@@ -276,7 +276,7 @@ export function cacheFile(base64: string, mime: string): string {
 
 export const dataUri = (base64: string, mime: string) => `data:${mime.split(';')[0].trim()};base64,${base64}`;
 
-const VIDEO_EXT = /\.(mp4|m4v|webm|mkv|mov|ogv)$/i;
+const VIDEO_EXT = /\.(mp4|m4v|mkv|mov|ogv)$/i;
 
 const DOWNLOAD_SCHEMES = new Set([
   'gemini',

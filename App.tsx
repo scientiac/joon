@@ -416,13 +416,13 @@ function linesFor(page: Page | null, local?: LocalPageData): Line[] {
   if (mime.startsWith('text/') && (!hasBase64 || canDecodeTextFromBase64 || resolvedBody.length > 0)) {
     return [{ kind: 'pre', text: resolvedBody, alt: '' }];
   }
-  if (hasBase64 && bodyBase64.length > 0 && mime.startsWith('image/')) {
+  if (hasBase64 && bodyBase64.length > 0 && mime.startsWith('image/') && mime !== 'image/jxl') {
     return [{ kind: 'image', uri: dataUri(bodyBase64, mime), url: page.url, mime, base64: bodyBase64 }];
   }
   if (hasBase64 && bodyBase64.length > 0 && mime.startsWith('audio/')) {
     return [{ kind: 'audio', url: page.url, mime, base64: bodyBase64 }];
   }
-  if (hasBase64 && bodyBase64.length > 0 && mime.startsWith('video/')) {
+  if (hasBase64 && bodyBase64.length > 0 && mime.startsWith('video/') && mime !== 'video/webm') {
     return [{ kind: 'video', url: page.url, mime, base64: bodyBase64 }];
   }
   if (hasBase64) {
@@ -1090,11 +1090,11 @@ function Browser({ home }: { home: string }) {
           res.bodyBase64 && genericMime
             ? sniffMime(res.bodyBase64, mimeFromUrl(url) ?? rawMime)
             : rawMime;
-        if (res.status >= 20 && res.status < 30 && res.bodyBase64 && mime.startsWith('image/')) {
+        if (res.status >= 20 && res.status < 30 && res.bodyBase64 && mime.startsWith('image/') && mime !== 'image/jxl') {
           loaded({ state: 'image', uri: dataUri(res.bodyBase64!, mime) });
         } else if (res.status >= 20 && res.status < 30 && res.bodyBase64 && mime.startsWith('audio/')) {
           loaded({ state: 'audio', base64: res.bodyBase64!, mime, autoPlay: !auto });
-        } else if (res.status >= 20 && res.status < 30 && res.bodyBase64 && mime.startsWith('video/')) {
+        } else if (res.status >= 20 && res.status < 30 && res.bodyBase64 && mime.startsWith('video/') && mime !== 'video/webm') {
           loaded({ state: 'video', base64: res.bodyBase64!, mime, autoPlay: !auto });
         } else if (auto) {
           // Never navigate away or open another app as a side effect of scrolling.
@@ -3053,6 +3053,7 @@ function Browser({ home }: { home: string }) {
                     media={live ? media : NO_MEDIA}
                     onMedia={live ? toggleMedia : noop}
                     onAutoMedia={live && settings.autoLoadMedia ? autoLoadMedia : undefined}
+                    inlineMedia={settings.inlineMedia}
                     onView={live ? setViewer : noop}
                     onLink={live ? navigate : noop}
                     onInputRequest={live ? openProtocolInput : undefined}

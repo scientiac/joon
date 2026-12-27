@@ -14,6 +14,7 @@ export type Settings = {
   emojiLinkIcons: boolean; // use a leading emoji as the link icon instead of repeating it
   newTabHome: boolean; // new tabs open the home capsule instead of the empty page
   autoLoadMedia: boolean; // load image, audio and video cards automatically as they come into view
+  inlineMedia: boolean; // render media inline like part of the page, no card header
   pageSwipes: boolean; // allow page swipes to switch tabs; navigator swipes always work
   scrollLanguages: string; // comma-separated BCP-47 tags for Scroll (empty = device locale)
   searchEngines: string[]; // gemini:// URLs that take the query after "?"
@@ -34,6 +35,7 @@ export const DEFAULTS: Settings = {
   emojiLinkIcons: true,
   newTabHome: false,
   autoLoadMedia: false,
+  inlineMedia: false,
   pageSwipes: true,
   scrollLanguages: '',
   searchEngines: [KENNEDY, MYSH],

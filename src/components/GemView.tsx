@@ -3,8 +3,6 @@ import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { forwardRef, memo, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import {
   Image,
-  PixelRatio,
-  Platform,
   Pressable,
   RefreshControl,
   StyleSheet,
@@ -55,6 +53,7 @@ type Props = {
   media: Record<string, MediaState>;
   onMedia: (href: string) => void; // load/preview or put away an image/audio link
   onAutoMedia?: (href: string) => void; // auto-load media links as they scroll into view
+  inlineMedia?: boolean; // render media inline as part of the page, no card header
   onView: (uri: string) => void; // full-screen image
   onLink: (href: string) => void;
   onInputRequest?: (url: string, prompt: string) => void;
@@ -92,7 +91,6 @@ type Ctx = Pick<
   | 'pageScheme'
   | 'tabSwipeGesture'
   | 'visited'
-  | 'media'
   | 'onMedia'
   | 'onView'
   | 'onLink'
@@ -102,8 +100,10 @@ type Ctx = Pick<
   | 'onAddToFeed'
   | 'find'
   | 'onSelectText'
+  | 'inlineMedia'
 > & {
   onImageReady?: (uri: string) => void;
+  mediaRef: React.MutableRefObject<Record<string, MediaState>>;
 };
 
 type QuoteEntry = { line: Extract<Line, { kind: 'quote' }>; index: number };
@@ -192,6 +192,7 @@ export const GemView = memo(
       media,
       onMedia,
       onAutoMedia,
+      inlineMedia,
       onView,
       onLink,
       onInputRequest,
@@ -315,6 +316,10 @@ export const GemView = memo(
     const { displayItems, lineToDisplay } = useMemo(() => groupLines(lines), [lines]);
     const lineToDisplayRef = useRef(lineToDisplay);
     lineToDisplayRef.current = lineToDisplay;
+    // media changes every ~100ms while loading (progress bytes). Keep it out of ctx so
+    // text rows never re-render while media loads — only MediaCard reads it directly.
+    const mediaRef = useRef<Record<string, MediaState>>({});
+    mediaRef.current = media;
     // A page returning to a saved position stays invisible until it's scrolled
     // there, then fades in: no flash of the top of the page, no visible jump.
     const [ready, setReady] = useState(!restoreY);
@@ -417,8 +422,8 @@ export const GemView = memo(
     }, [onAutoMedia, triggerVisibleMedia]);
 
     const ctx = useMemo<Ctx>(
-      () => ({ t, pageHost, pageScheme, tabSwipeGesture, visited, media, onMedia, onView, onLink, onInputRequest, onLinkMenu, onSaveFile, onAddToFeed, find, onSelectText, onImageReady }),
-      [t, pageHost, pageScheme, tabSwipeGesture, visited, media, onMedia, onView, onLink, onInputRequest, onLinkMenu, onSaveFile, onAddToFeed, find, onSelectText, onImageReady],
+      () => ({ t, pageHost, pageScheme, tabSwipeGesture, visited, onMedia, onView, onLink, onInputRequest, onLinkMenu, onSaveFile, onAddToFeed, find, onSelectText, inlineMedia, mediaRef, onImageReady }),
+      [t, pageHost, pageScheme, tabSwipeGesture, visited, onMedia, onView, onLink, onInputRequest, onLinkMenu, onSaveFile, onAddToFeed, find, onSelectText, inlineMedia, mediaRef, onImageReady],
     );
     const gopherPage = lines.length > 0 && lines.every((l) => (l as any).gopher || l.kind === 'notice');
     // Keep ANSI art mounted across long scrolls so returning to it never remounts and hitches mid-fling.
@@ -431,7 +436,7 @@ export const GemView = memo(
         item.kind === 'quoteGroup' ? (
           <QuoteBlock entries={item.entries} ctx={ctx} />
         ) : (
-          <GemLine line={item.line} index={item.index} ctx={ctx} />
+          <GemLine line={item.line} index={item.index} ctx={ctx} media={mediaRef.current} />
         ),
       [ctx],
     );
@@ -520,10 +525,13 @@ export const GemView = memo(
           contentContainerStyle={[styles.content, contentStyle]}
           contentOffset={restoreY ? { x: 0, y: restoreY } : undefined}
           renderItem={renderItem}
-          initialNumToRender={restoreY ? 200 : 24}
+          initialNumToRender={hasAnsiArt ? Math.min(displayItems.length, 500) : restoreY ? 200 : 24}
           maxToRenderPerBatch={16}
           updateCellsBatchingPeriod={32}
-          windowSize={hasAnsiArt ? 25 : 9}
+          windowSize={hasAnsiArt ? 1000 : 9}
+          // Keep every row mounted and its native view attached on ANSI-art pages so
+          // scrolling back to the art never pays a mount / render / re-attach cost.
+          removeClippedSubviews={hasAnsiArt ? false : undefined}
           viewabilityConfig={MEDIA_VIEWABILITY}
           onViewableItemsChanged={onViewableItemsChanged}
           // No removeClippedSubviews: on Android, rows it re-attached after scrolling sometimes
@@ -734,7 +742,7 @@ function GopherRow({ line, index, ctx }: { line: Line; index: number; ctx: Ctx }
   );
 }
 
-const GemLine = memo(function GemLine({ line, index, ctx }: { line: Line; index: number; ctx: Ctx }) {
+const GemLine = memo(function GemLine({ line, index, ctx, media }: { line: Line; index: number; ctx: Ctx; media: Record<string, MediaState> }) {
   const { t } = ctx;
   const s = t.scale;
   const body: TextStyle = { color: t.fg, fontSize: 16 * s, lineHeight: 24 * s, letterSpacing: 0.15 };
@@ -781,7 +789,7 @@ const GemLine = memo(function GemLine({ line, index, ctx }: { line: Line; index:
       return headingText;
     }
     case 'link':
-      return <LinkLine line={line} index={index} ctx={ctx} body={body} />;
+      return <LinkLine line={line} index={index} ctx={ctx} body={body} media={media} />;
     case 'list': {
       const depth = line.depth ?? 0;
       const bullet =
@@ -855,21 +863,36 @@ const GemLine = memo(function GemLine({ line, index, ctx }: { line: Line; index:
           <Text style={{ color: t.muted, fontSize: 13 }}>{line.text}</Text>
         </View>
       );
-    case 'image':
+    case 'image': {
+      const image = (
+        <FittedImage
+          uri={line.uri}
+          style={ctx.inlineMedia ? styles.inlineImage : styles.image}
+          mutedColor={t.muted}
+          onPress={() => ctx.onView(line.uri)}
+          onLongPress={
+            line.url && line.base64
+              ? (e) => ctx.onLinkMenu(line.url!, fileName(line.url!), { x: e.nativeEvent.pageX, y: e.nativeEvent.pageY })
+              : undefined
+          }
+          onReady={ctx.onImageReady ? () => ctx.onImageReady!(line.uri) : undefined}
+        />
+      );
+      if (ctx.inlineMedia) {
+        return (
+          <View style={styles.inlineWrap}>
+            {!!line.alt && (
+              <Text style={[styles.inlineAlt, { color: t.muted }]}>
+                <EmojiText text={line.alt} monochrome={t.monochromeEmoji} />
+              </Text>
+            )}
+            {image}
+          </View>
+        );
+      }
       return (
         <View>
-          <FittedImage
-            uri={line.uri}
-            style={styles.image}
-            mutedColor={t.muted}
-            onPress={() => ctx.onView(line.uri)}
-            onLongPress={
-              line.url && line.base64
-                ? (e) => ctx.onLinkMenu(line.url!, fileName(line.url!), { x: e.nativeEvent.pageX, y: e.nativeEvent.pageY })
-                : undefined
-            }
-            onReady={ctx.onImageReady ? () => ctx.onImageReady!(line.uri) : undefined}
-          />
+          {image}
           {!!line.alt && (
             <Text style={[styles.alt, { color: t.muted, marginTop: 4 }]}>
               <EmojiText text={line.alt} monochrome={t.monochromeEmoji} />
@@ -877,7 +900,16 @@ const GemLine = memo(function GemLine({ line, index, ctx }: { line: Line; index:
           )}
         </View>
       );
-    case 'audio':
+    }
+    case 'audio': {
+      const player = <AudioPlayerView t={t} base64={line.base64} mime={line.mime} inline />;
+      if (ctx.inlineMedia) {
+        return (
+          <View style={styles.inlineWrap}>
+            {player}
+          </View>
+        );
+      }
       return (
         <View style={[styles.audioPage, { backgroundColor: t.surface }]}>
           <View style={styles.audioHead}>
@@ -892,10 +924,30 @@ const GemLine = memo(function GemLine({ line, index, ctx }: { line: Line; index:
               onPress={() => ctx.onSaveFile({ kind: 'file', url: line.url, mime: line.mime, base64: line.base64 })}
             />
           </View>
-          <AudioPlayerView t={t} base64={line.base64} mime={line.mime} />
+          {player}
         </View>
       );
-    case 'video':
+    }
+    case 'video': {
+      const video = (
+        <VideoPlayerView
+          base64={line.base64}
+          mime={line.mime}
+          mutedColor={t.muted}
+          style={ctx.inlineMedia ? styles.inlineVideo : styles.image}
+          onLongPress={(e) =>
+            ctx.onLinkMenu(line.url, fileName(line.url), { x: e.nativeEvent.pageX, y: e.nativeEvent.pageY })
+          }
+          inline
+        />
+      );
+      if (ctx.inlineMedia) {
+        return (
+          <View style={styles.inlineWrap}>
+            {video}
+          </View>
+        );
+      }
       return (
         <VideoPlayerView
           base64={line.base64}
@@ -907,6 +959,7 @@ const GemLine = memo(function GemLine({ line, index, ctx }: { line: Line; index:
           }
         />
       );
+    }
     case 'file': {
       const isFeed = !!ctx.onAddToFeed && isFeedPayload(line.mime, undefined, line.base64);
       return (
@@ -960,11 +1013,13 @@ function LinkLine({
   index,
   ctx,
   body,
+  media,
 }: {
   line: Extract<Line, { kind: 'link' }>;
   index: number;
   ctx: Ctx;
   body: TextStyle;
+  media: Record<string, MediaState>;
 }) {
   const { t } = ctx;
   const href = line.href ?? line.url;
@@ -976,7 +1031,8 @@ function LinkLine({
         kind={kind}
         href={href}
         label={line.label}
-        media={ctx.media[href]}
+        media={media[href]}
+        inlineMedia={ctx.inlineMedia}
         onToggle={() => ctx.onMedia(href)}
         onMenu={(at) => ctx.onLinkMenu(href, line.label, at)}
         onView={ctx.onView}
@@ -1479,21 +1535,13 @@ const Ansi = memo(function Ansi({ text, t }: { text: string; t: Theme }) {
   return <>{renderAnsiSpans(spans, t.monochromeEmoji, resolveStyle)}</>;
 });
 
-const ANSI_MIN_TEXTURE_SPANS = 24;
-const ANSI_BAND_MIN_TEXTURE_SPANS = 6; // skip FBO layers for blank/border/single-colour bands
-const ANSI_MAX_TEXTURE_PX = 3072; // safely below GL_MAX_TEXTURE_SIZE=4096 on older Android GPUs
-// Keep each hardware-texture band tiny (1–2 lines) so entering the viewport never triggers
-// a giant multi-line FBO allocation and rasterization spike on a single scroll frame.
-const ANSI_BAND_TARGET_PX = 144;
-const ANSI_BAND_MAX_LINES = 2;
-const ANSI_BAND_MAX_SPANS = 64;
-
 /**
- * Multi-line ANSI art block rendered one `<Text>` per line inside a single horizontal
- * PreScroll so Android's StaticLayout scales with spans per line instead of lines × total spans.
- * On Android, dense lines are grouped into tiny GPU hardware-texture bands (bounded by height
- * and span count) so scrolling across the art composites cached quads while entering the
- * viewport spreads texture creation smoothly across scroll frames.
+ * Multi-line ANSI art block rendered as a single native `<Text>` view — like copy
+ * mode's single TextInput, which is why copy mode scrolls smoothly. One view means
+ * Android's StaticLayout lays the whole block out once, and there are no per-span
+ * views and no `renderToHardwareTextureAndroid` GPU texture created on the scroll
+ * frame the art enters the viewport — that was the freeze. Copy/paste long-press
+ * still works via the Pressable wrapper.
  */
 const AnsiBlock = memo(function AnsiBlock({
   text,
@@ -1518,59 +1566,37 @@ const AnsiBlock = memo(function AnsiBlock({
   );
   const handleLongPress = useCallback(() => onSelectText?.(index), [onSelectText, index]);
 
+  // Flatten every line+span into one flat list of styled nodes inside a single outer
+  // <Text>. Line breaks between lines are preserved as \n text nodes so the art
+  // keeps its exact row structure. This is O(total spans) views instead of
+  // O(lines × spans), and nothing is created on the scroll frame the art appears.
   const content = useMemo(() => {
-    const { lines, maxCols, spanCount } = parsed;
-    const rows = lines.map((spans, i) => (
-      <Text key={i} style={lineStyle} textBreakStrategy="simple" android_hyphenationFrequency="none">
-        {renderAnsiSpans(spans, t.monochromeEmoji, resolveStyle)}
-      </Text>
-    ));
-
-    if (Platform.OS !== 'android' || spanCount < ANSI_MIN_TEXTURE_SPANS) return rows;
-
-    const pixelRatio = PixelRatio.get();
-    const fontScale = PixelRatio.getFontScale();
-    // JetBrains Mono advance width is ~0.60em; add 2% margin for bold/fallback glyphs.
-    const estWidthPx = Math.ceil(maxCols * fontSize * fontScale * 0.62 * pixelRatio);
-    const lineHeightPx = Math.max(1, Math.ceil(lineHeight * fontScale * pixelRatio));
-    if (estWidthPx > ANSI_MAX_TEXTURE_PX) return rows;
-
-    const maxLinesPerBand = Math.max(
-      1,
-      Math.min(ANSI_BAND_MAX_LINES, Math.floor(ANSI_BAND_TARGET_PX / lineHeightPx)),
-    );
-
-    const out: React.ReactNode[] = [];
-    let i = 0;
-    while (i < rows.length) {
-      const start = i;
-      let bandSpans = lines[i].length;
-      i++;
-      while (
-        i < rows.length &&
-        i - start < maxLinesPerBand &&
-        bandSpans + lines[i].length <= ANSI_BAND_MAX_SPANS
-      ) {
-        bandSpans += lines[i].length;
-        i++;
-      }
-      const slice = rows.slice(start, i);
-      if (bandSpans >= ANSI_BAND_MIN_TEXTURE_SPANS) {
-        out.push(
-          <View key={start} collapsable={false} renderToHardwareTextureAndroid>
-            {slice}
-          </View>,
-        );
-      } else {
-        out.push(...slice);
+    const nodes: React.ReactNode[] = [];
+    const lines = parsed.lines;
+    for (let i = 0; i < lines.length; i++) {
+      const spans = lines[i];
+      if (i > 0) nodes.push('\n');
+      for (const span of spans) {
+        const style = resolveStyle(span.style);
+        if (isEmptyAnsiStyle(span.style)) {
+          nodes.push(<Text key={nodes.length} style={lineStyle}>{emojiChildren(span.text, t.monochromeEmoji)}</Text>);
+        } else {
+          nodes.push(
+            <Text key={nodes.length} style={[lineStyle, style]}>
+              {emojiChildren(span.text, t.monochromeEmoji)}
+            </Text>,
+          );
+        }
       }
     }
-    return out;
-  }, [parsed, lineStyle, t.monochromeEmoji, resolveStyle, fontSize, lineHeight]);
+    return nodes;
+  }, [parsed, lineStyle, t.monochromeEmoji, resolveStyle]);
 
   return (
     <Pressable onLongPress={handleLongPress} style={styles.preBlockPad}>
-      {content}
+      <Text style={lineStyle} textBreakStrategy="simple" android_hyphenationFrequency="none">
+        {content}
+      </Text>
     </Pressable>
   );
 });
@@ -1669,6 +1695,10 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
   },
   preBlockPad: { paddingHorizontal: 12 },
+  inlineWrap: { marginVertical: 6 },
+  inlineAlt: { fontSize: 12, marginBottom: 4, marginLeft: 4 },
+  inlineImage: { width: '100%', borderRadius: 12, overflow: 'hidden' },
+  inlineVideo: { width: '100%', borderRadius: 12, overflow: 'hidden', backgroundColor: '#000' },
   file: { flexDirection: 'row', alignItems: 'center', gap: 14, padding: 16, borderRadius: 16, marginVertical: 12 },
   fileName: { fontSize: 16, fontWeight: '500' },
 });
