@@ -77,7 +77,10 @@ export function MediaCard({
 
   if (inlineMedia) {
     // On load error, fall through to the normal card rendering below.
-    if (media?.state !== 'error') {
+    // Audio keeps its original card UI even in inline mode; only images and
+    // video render inline (images reserve their aspect-ratio height so rows
+    // never shift when they decode).
+    if (media?.state !== 'error' && media?.state !== 'audio') {
       const isLoading = !media || media.state === 'loading';
       const dims = mediaDimsRef?.current?.[href];
       // Reserve the final aspect-ratio height so the row never grows/shifts once
@@ -111,15 +114,6 @@ export function MediaCard({
                 }}
                 onPress={() => onView(media.uri)}
                 onLongPress={(e) => { Vibration.vibrate(10); onMenu({ x: e.nativeEvent.pageX, y: e.nativeEvent.pageY }) }}
-              />
-            ) : media?.state === 'audio' ? (
-              <AudioPlayerView
-                t={t}
-                base64={media.base64}
-                mime={media.mime}
-                autoPlay={media.autoPlay}
-                onLongPress={(e) => { Vibration.vibrate(10); onMenu({ x: e.nativeEvent.pageX, y: e.nativeEvent.pageY }) }}
-                inline
               />
             ) : media?.state === 'video' ? (
               <VideoPlayerView
