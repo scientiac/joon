@@ -3273,6 +3273,11 @@ function Browser({ home }: { home: string }) {
         onTouchClose={touchClose}
         onSection={toggleSection}
         onSubmit={submitAddress}
+        onCopyEncodedLink={() => {
+          void Clipboard.setStringAsync(encodeURIComponent(pageUrl)).then(() => {
+            setToast({ id: Date.now(), url: pageUrl, kind: 'info', icon: 'link-outline', title: 'Encoded link copied', retry: false });
+          });
+        }}
         onNavigate={openFromHistory}
         onClearHistory={clearVisits}
         identity={identityName}

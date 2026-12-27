@@ -183,9 +183,11 @@ export function SettingsSection({ t, maxHeight, onOpenFeed }: { t: Theme; maxHei
           />
         </Group>
 
-        <Group t={t} label="Downloads">
-          <DownloadFolder t={t} />
-        </Group>
+        {Platform.OS !== 'web' && (
+          <Group t={t} label="Downloads">
+            <DownloadFolder t={t} />
+          </Group>
+        )}
 
         {/* Attribution the Twemoji licence (CC BY 4.0) requires. Full notices: NOTICE.md. */}
         <Pressable
@@ -215,12 +217,6 @@ function DownloadFolder({ t }: { t: Theme }) {
   };
   return (
     <View style={[styles.engines, { borderColor: t.border }]}>
-      {Platform.OS === 'web' ? (
-        <View style={[styles.engine, styles.engineMain, { paddingRight: 16 }]}>
-          <Ionicons name="download-outline" size={20} color={t.muted} />
-          <Text style={[styles.flex, { color: t.fg, fontSize: 15 }]}>Files download in your browser</Text>
-        </View>
-      ) : (
       <Pressable
         pressRetentionOffset={RETAIN}
         onPress={change}
@@ -235,7 +231,6 @@ function DownloadFolder({ t }: { t: Theme }) {
         </Text>
         <Text style={{ color: t.accent, fontSize: 14, fontWeight: '500' }}>Change</Text>
       </Pressable>
-      )}
     </View>
   );
 }

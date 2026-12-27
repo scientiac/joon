@@ -155,6 +155,7 @@ export const Navigator = memo(function Navigator(p: NavigatorProps) {
         <Text numberOfLines={1} style={{ color: p.t.fg, flex: 1 }}>{p.url.startsWith('about:') ? <Text style={{ color: p.t.muted }}>Search or enter address</Text> : <><Text style={{ color: p.t.muted }}>{scheme}://</Text><Text style={{ fontWeight: '600' }}>{host}</Text><Text style={{ color: p.t.muted }}>{path}</Text></>}</Text>
         {p.loading && <ActivityIndicator size="small" color={p.t.accent} />}
       </Pressable>
+      {!editing && !p.url.startsWith('about:') && control('link-outline', 'Copy URL-encoded link', p.onCopyEncodedLink)}
       {!narrow && p.loading && control('close', 'Stop loading', p.onStop)}
       {!narrow && control('arrow-forward', 'Forward', p.onForward, false, !p.canForward)}
       {!narrow && control('copy-outline', `${p.tabs.length} tabs`, () => showSection('tabs'), p.section === 'tabs')}

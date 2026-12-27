@@ -193,6 +193,18 @@ export function isSearchQuery(input: string): boolean {
 
 /** What pressing Go does: open the address, or ask the search engine (Gemini convention: query after ?). */
 export function addressTarget(input: string, engine: string): { url: string; search: boolean } {
+  // The navigator's Copy encoded link action wraps the whole capsule URL with
+  // encodeURIComponent. Decode only when that produces an absolute URI, so
+  // ordinary percent-encoded path/query components stay untouched.
+  const encoded = input.trim();
+  try {
+    const decoded = decodeURIComponent(encoded);
+    if (decoded !== encoded && /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(decoded)) {
+      return { url: normalizeUrl(decoded), search: false };
+    }
+  } catch {
+    // Malformed escapes remain normal address text and follow existing handling.
+  }
   if (isSearchQuery(input)) return { url: `${engine.split('?')[0]}?${encodeURIComponent(input.trim())}`, search: true };
   return { url: normalizeUrl(input), search: false };
 }

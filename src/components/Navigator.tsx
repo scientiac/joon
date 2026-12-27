@@ -124,6 +124,7 @@ export type NavigatorProps = {
   onTouchClose: () => void; // closed by tapping outside (back right after this is swallowed)
   onSection: (s: Section) => void; // toggles
   onSubmit: (text: string) => void;
+  onCopyEncodedLink: () => void;
   onNavigate: (url: string) => void;
   onClearHistory: () => void;
   identity?: string; // name of the identity presented on this page, if any
