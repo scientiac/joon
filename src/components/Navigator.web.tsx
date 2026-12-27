@@ -34,6 +34,7 @@ export const Navigator = memo(function Navigator(p: NavigatorProps) {
   const narrow = dockWidth < 560;
   const rowHeight = narrow ? 108 : COLLAPSED;
   const closedControlsWidth = 86;
+  const closedPillInset = 16;
   const maxSection = Math.max(120, screenHeight - p.bottom - rowHeight - 16);
   const [address, setAddress] = useState(p.url.startsWith('about:') ? '' : p.url);
   const [expandedToast, setExpandedToast] = useState(false);
@@ -79,14 +80,24 @@ export const Navigator = memo(function Navigator(p: NavigatorProps) {
       if (target !== previous) pillExtra.set(withSpring(target, SPRING));
     },
   );
-  const dockStyle = useAnimatedStyle(() => ({
-    width: COLLAPSED + openV.get() * (dockWidth - COLLAPSED) + (1 - openV.get()) * (closedControlsWidth + pillExtra.get()),
-    height: COLLAPSED + openV.get() * (rowHeight - COLLAPSED) + sectionH.get(),
-  }), [dockWidth, rowHeight]);
-  const rowWidthStyle = useAnimatedStyle(() => ({
-    width: COLLAPSED + openV.get() * (dockWidth - COLLAPSED) + (1 - openV.get()) * (closedControlsWidth + pillExtra.get()),
-  }), [dockWidth]);
+  const dockStyle = useAnimatedStyle(() => {
+    const extra = pillExtra.get();
+    return {
+      width: COLLAPSED + openV.get() * (dockWidth - COLLAPSED) + (1 - openV.get()) * (closedControlsWidth + extra + (extra > 4 ? closedPillInset : 0)),
+      height: COLLAPSED + openV.get() * (rowHeight - COLLAPSED) + sectionH.get(),
+    };
+  }, [dockWidth, rowHeight]);
+  const rowWidthStyle = useAnimatedStyle(() => {
+    const extra = pillExtra.get();
+    return {
+      width: COLLAPSED + openV.get() * (dockWidth - COLLAPSED) + (1 - openV.get()) * (closedControlsWidth + extra + (extra > 4 ? closedPillInset : 0)),
+    };
+  }, [dockWidth]);
   const pillStyle = useAnimatedStyle(() => ({ opacity: openV.get() < 0.1 && pillExtra.get() > 4 ? 1 : 0 }));
+  const pillSlotStyle = useAnimatedStyle(() => {
+    const visible = pillExtra.get() > 4;
+    return { width: visible ? pillExtra.get() + closedPillInset : 0, paddingLeft: visible ? closedPillInset : 0 };
+  });
 
   useEffect(() => {
     setExpandedToast(false);
@@ -154,13 +165,13 @@ export const Navigator = memo(function Navigator(p: NavigatorProps) {
   return <Animated.View nativeID="joon-navigator" style={[styles.dock, { bottom: p.bottom, backgroundColor: p.t.chrome }, dockStyle]}>
     <Animated.View style={[styles.row, rowWidthStyle, { height: p.open ? rowHeight : COLLAPSED, backgroundColor: p.t.chrome }, p.open && narrow && styles.narrowRow]}>
       {!p.open ? <>
-        <Animated.View style={[styles.closedPillSlot, pillStyle]} pointerEvents="box-none">{p.streamOffer ? streamPill : homePill}</Animated.View>
+        <Animated.View style={[styles.closedPillSlot, pillSlotStyle, pillStyle]} pointerEvents="box-none">{p.streamOffer ? streamPill : homePill}</Animated.View>
         <View style={styles.closedControls}>
           {control('arrow-back', 'Back', p.onBack, false, !p.canBack)}
           {control('arrow-forward', 'Forward', p.onForward, false, !p.canForward)}
         </View>
-        <Pressable accessibilityRole="button" accessibilityLabel="Open navigator" onPress={p.onOpen} style={[styles.circle, buttonStyle]}>
-          {p.loading ? <ActivityIndicator color={p.t.accent} /> : <Ionicons name="compass-outline" size={26} color={p.t.accent} />}
+        <Pressable accessibilityRole="button" accessibilityLabel={p.loading ? 'Stop loading' : 'Open navigator'} onPress={p.loading ? p.onStop : p.onOpen} style={[styles.circle, buttonStyle]}>
+          {p.loading ? <View style={styles.loadingMark}><ActivityIndicator style={StyleSheet.absoluteFill} color={p.t.accent} /><Ionicons name="close" size={16} color={p.t.accent} /></View> : <Ionicons name="compass-outline" size={26} color={p.t.accent} />}
         </Pressable>
       </> : narrow ? <>
         <View style={styles.narrowTop}>
@@ -219,7 +230,8 @@ const styles = StyleSheet.create({
   narrowBottom: { height: 48, width: '100%', flexDirection: 'row', alignItems: 'center', gap: 3 },
   narrowAddress: { flex: 1, minWidth: 0 },
   circle: { width: COLLAPSED - 12, height: COLLAPSED - 12, borderRadius: 22, alignItems: 'center', justifyContent: 'center', backgroundColor: 'transparent' },
-  closedPillSlot: { flexShrink: 0, maxWidth: 240, marginRight: 6 },
+  loadingMark: { width: 26, height: 26, alignItems: 'center', justifyContent: 'center' },
+  closedPillSlot: { flexShrink: 0, maxWidth: 280, overflow: 'hidden' },
   closedControls: { width: 84, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 0, marginRight: 2 },
   control: { width: 42, height: 42, flexShrink: 0, borderRadius: 22, alignItems: 'center', justifyContent: 'center' },
   address: { flex: 1, minWidth: 0, height: 44, borderWidth: 2, borderRadius: 24, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 3, gap: 1 },
