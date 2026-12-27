@@ -2,6 +2,7 @@ import Ionicons from '@expo/vector-icons/Ionicons';
 import { memo, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native';
 import Animated, { FadeInUp, FadeOutDown, ReduceMotion, useAnimatedReaction, useAnimatedStyle, useSharedValue, withDelay, withSpring } from 'react-native-reanimated';
+import { scheduleOnRN } from 'react-native-worklets';
 import type { NavigatorProps } from './Navigator';
 import { HistorySection } from './sections/HistorySection';
 import { IdentitiesSection } from './sections/IdentitiesSection';
@@ -38,6 +39,7 @@ export const Navigator = memo(function Navigator(p: NavigatorProps) {
   const maxSection = Math.max(120, screenHeight - p.bottom - rowHeight - 16);
   const [address, setAddress] = useState(p.url.startsWith('about:') ? '' : p.url);
   const [expandedToast, setExpandedToast] = useState(false);
+  const [pillVisible, setPillVisible] = useState(false);
   const [measured, setMeasured] = useState<{ section: NavigatorProps['section']; height: number } | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const openV = useSharedValue(0);
@@ -80,6 +82,12 @@ export const Navigator = memo(function Navigator(p: NavigatorProps) {
       if (target !== previous) pillExtra.set(withSpring(target, SPRING));
     },
   );
+  useAnimatedReaction(
+    () => hasOffer.get() > 0.5 || (hasHome.get() > 0.5 && p.atEnd.get() > 0.5),
+    (visible, previous) => {
+      if (visible !== previous) scheduleOnRN(setPillVisible, visible);
+    },
+  );
   const dockStyle = useAnimatedStyle(() => {
     const extra = pillExtra.get();
     return {
@@ -94,10 +102,6 @@ export const Navigator = memo(function Navigator(p: NavigatorProps) {
     };
   }, [dockWidth]);
   const pillStyle = useAnimatedStyle(() => ({ opacity: openV.get() < 0.1 && pillExtra.get() > 4 ? 1 : 0 }));
-  const pillSlotStyle = useAnimatedStyle(() => {
-    const visible = pillExtra.get() > 4;
-    return { width: visible ? pillExtra.get() + closedPillInset : 0, paddingLeft: visible ? closedPillInset : 0 };
-  });
 
   useEffect(() => {
     setExpandedToast(false);
@@ -165,13 +169,13 @@ export const Navigator = memo(function Navigator(p: NavigatorProps) {
   return <Animated.View nativeID="joon-navigator" style={[styles.dock, { bottom: p.bottom, backgroundColor: p.t.chrome }, dockStyle]}>
     <Animated.View style={[styles.row, rowWidthStyle, { height: p.open ? rowHeight : COLLAPSED, backgroundColor: p.t.chrome }, p.open && narrow && styles.narrowRow]}>
       {!p.open ? <>
-        <Animated.View style={[styles.closedPillSlot, pillSlotStyle, pillStyle]} pointerEvents="box-none">{p.streamOffer ? streamPill : homePill}</Animated.View>
+        <Animated.View style={[styles.closedPillSlot, pillStyle]} pointerEvents={pillVisible ? 'box-none' : 'none'}>{p.streamOffer ? streamPill : homePill}</Animated.View>
         <View style={styles.closedControls}>
           {control('arrow-back', 'Back', p.onBack, false, !p.canBack)}
           {control('arrow-forward', 'Forward', p.onForward, false, !p.canForward)}
         </View>
         <Pressable accessibilityRole="button" accessibilityLabel={p.loading ? 'Stop loading' : 'Open navigator'} onPress={p.loading ? p.onStop : p.onOpen} style={[styles.circle, buttonStyle]}>
-          {p.loading ? <View style={styles.loadingMark}><ActivityIndicator style={StyleSheet.absoluteFill} color={p.t.accent} /><Ionicons name="close" size={16} color={p.t.accent} /></View> : <Ionicons name="compass-outline" size={26} color={p.t.accent} />}
+          {p.loading ? <View style={styles.loadingMark}><ActivityIndicator size="small" style={styles.loadingSpinner} color={p.t.accent} /><View pointerEvents="none" style={styles.loadingCrossCenter}><Ionicons name="close" size={14} color={p.t.accent} /></View></View> : <Ionicons name="compass-outline" size={26} color={p.t.accent} />}
         </Pressable>
       </> : narrow ? <>
         <View style={styles.narrowTop}>
@@ -225,13 +229,15 @@ const styles = StyleSheet.create({
   dock: { position: 'absolute', zIndex: 1000, right: 12, overflow: 'hidden', borderRadius: 28, alignItems: 'flex-end', flexDirection: 'column-reverse', boxShadow: '0 8px 28px rgba(0,0,0,0.25)' as any },
   row: { padding: 6, justifyContent: 'flex-end', overflow: 'hidden', flexDirection: 'row', alignItems: 'center' },
   wideRow: { height: 44, width: '100%', minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 4 },
-  narrowRow: { justifyContent: 'center', gap: 2 },
+  narrowRow: { justifyContent: 'center', gap: 2, flexDirection: 'column' },
   narrowTop: { height: 48, width: '100%', flexDirection: 'row', alignItems: 'center', gap: 3 },
   narrowBottom: { height: 48, width: '100%', flexDirection: 'row', alignItems: 'center', gap: 3 },
   narrowAddress: { flex: 1, minWidth: 0 },
   circle: { width: COLLAPSED - 12, height: COLLAPSED - 12, borderRadius: 22, alignItems: 'center', justifyContent: 'center', backgroundColor: 'transparent' },
   loadingMark: { width: 26, height: 26, alignItems: 'center', justifyContent: 'center' },
-  closedPillSlot: { flexShrink: 0, maxWidth: 280, overflow: 'hidden' },
+  loadingSpinner: { position: 'absolute', left: 0, top: 0, width: 26, height: 26 },
+  loadingCrossCenter: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, alignItems: 'center', justifyContent: 'center' },
+  closedPillSlot: { position: 'absolute', left: 16, top: 8, flexShrink: 0, maxWidth: 240 },
   closedControls: { width: 84, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 0, marginRight: 2 },
   control: { width: 42, height: 42, flexShrink: 0, borderRadius: 22, alignItems: 'center', justifyContent: 'center' },
   address: { flex: 1, minWidth: 0, height: 44, borderWidth: 2, borderRadius: 24, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 3, gap: 1 },
