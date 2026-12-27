@@ -23,6 +23,7 @@ export function LinkMenu({
   onSourceCode,
   onClose,
   onDownload,
+  onCopyEncoded,
 }: {
   t: Theme;
   target: LinkTarget;
@@ -32,6 +33,7 @@ export function LinkMenu({
   onAddToFeed?: () => void;
   onDownload?: () => void; // images, audio, video and other files
   onCopy: () => void;
+  onCopyEncoded: () => void;
   onSourceCode?: () => void;
   onClose: () => void;
 }) {
@@ -52,6 +54,7 @@ export function LinkMenu({
     ...(onDownload ? [{ icon: 'download-outline' as const, label: 'Download', onPress: onDownload }] : []),
     ...(onSourceCode ? [{ icon: 'code-slash-outline' as const, label: 'Source code mode', onPress: onSourceCode }] : []),
     { icon: 'copy-outline', label: 'Copy link', onPress: onCopy },
+    { icon: 'link-outline', label: 'Copy URL-encoded link', onPress: onCopyEncoded },
   ];
   // Open at the finger: below it when there's room, otherwise above; always on screen.
   const { width, height } = useWindowDimensions();
