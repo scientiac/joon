@@ -83,6 +83,9 @@ export const Navigator = memo(function Navigator(p: NavigatorProps) {
     width: COLLAPSED + openV.get() * (dockWidth - COLLAPSED) + (1 - openV.get()) * (closedControlsWidth + pillExtra.get()),
     height: COLLAPSED + openV.get() * (rowHeight - COLLAPSED) + sectionH.get(),
   }), [dockWidth, rowHeight]);
+  const rowWidthStyle = useAnimatedStyle(() => ({
+    width: COLLAPSED + openV.get() * (dockWidth - COLLAPSED) + (1 - openV.get()) * (closedControlsWidth + pillExtra.get()),
+  }), [dockWidth]);
   const pillStyle = useAnimatedStyle(() => ({ opacity: openV.get() < 0.1 && pillExtra.get() > 4 ? 1 : 0 }));
 
   useEffect(() => {
@@ -149,7 +152,7 @@ export const Navigator = memo(function Navigator(p: NavigatorProps) {
   const panelStyle = [styles.panel, { backgroundColor: p.t.chrome, maxHeight: maxSection, width: dockWidth }];
 
   return <Animated.View nativeID="joon-navigator" style={[styles.dock, { bottom: p.bottom, backgroundColor: p.t.chrome }, dockStyle]}>
-    <View style={[styles.row, { height: p.open ? rowHeight : COLLAPSED, width: dockWidth, backgroundColor: p.t.chrome }, p.open && narrow && styles.narrowRow]}>
+    <Animated.View style={[styles.row, rowWidthStyle, { height: p.open ? rowHeight : COLLAPSED, backgroundColor: p.t.chrome }, p.open && narrow && styles.narrowRow]}>
       {!p.open ? <>
         <Animated.View style={[styles.closedPillSlot, pillStyle]} pointerEvents="box-none">{p.streamOffer ? streamPill : homePill}</Animated.View>
         <View style={styles.closedControls}>
@@ -179,7 +182,7 @@ export const Navigator = memo(function Navigator(p: NavigatorProps) {
         {addressField}
         {control('settings-outline', 'Settings', () => showSection('settings'), p.section === 'settings')}
       </View>}
-    </View>
+    </Animated.View>
 
     {sectionOpen && <Animated.View key={p.section} entering={FadeInUp.duration(200)} exiting={FadeOutDown.duration(160)} nativeID="joon-navigator-panel" style={panelStyle} onLayout={(event) => setMeasured({ section: p.section, height: event.nativeEvent.layout.height })}>
       <ScrollView keyboardShouldPersistTaps="handled" style={styles.panelScroll} contentContainerStyle={styles.panelContent}>
