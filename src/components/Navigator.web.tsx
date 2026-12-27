@@ -145,7 +145,7 @@ export const Navigator = memo(function Navigator(p: NavigatorProps) {
   const homePill = p.siteHome && !p.selecting ? <Pressable onLayout={(event) => pillW.set(event.nativeEvent.layout.width)} accessibilityRole="button" accessibilityLabel={p.siteHome.current ? `Scroll to top of ${p.siteHome.label}` : `Go to ${p.siteHome.label} home`} onPress={() => p.onSiteHome(p.siteHome!.url)} onLongPress={(event) => p.onSiteHomeMenu(p.siteHome!.url, p.siteHome!.label, { x: event.nativeEvent.pageX, y: event.nativeEvent.pageY })} {...({ onContextMenu: (event: MouseEvent) => { event.preventDefault(); p.onSiteHomeMenu(p.siteHome!.url, p.siteHome!.label, { x: event.pageX, y: event.pageY }); } } as any)} style={[styles.homePill, buttonStyle, { backgroundColor: p.t.surface }]}>
     <SchemeIcon url={p.siteHome.url} size={16} color={p.t.accent} /><Text numberOfLines={1} style={[styles.homeText, { color: p.t.fg }]}>{p.siteHome.label}</Text>
   </Pressable> : null;
-  const streamPill = p.streamOffer && !p.selecting ? <Pressable onLayout={(event) => pillW.set(event.nativeEvent.layout.width)} onPress={p.streamOffer.onPress} style={[styles.homePill, buttonStyle, { backgroundColor: p.t.accentSoft }]}><Ionicons name="radio-outline" size={16} color={p.t.onAccentSoft} /><Text numberOfLines={1} style={[styles.homeText, { color: p.t.onAccentSoft }]}>{p.streamOffer.label}</Text></Pressable> : null;
+  const streamPill = p.streamOffer && !p.selecting ? <Pressable onLayout={(event) => pillW.set(event.nativeEvent.layout.width)} onPress={p.streamOffer.onPress} style={[styles.homePill, styles.streamPill, buttonStyle, { backgroundColor: p.t.accentSoft }]}><Ionicons name="radio-outline" size={16} color={p.t.onAccentSoft} /><Text numberOfLines={1} style={[styles.homeText, { color: p.t.onAccentSoft }]}>{p.streamOffer.label}</Text></Pressable> : null;
   const panelStyle = [styles.panel, { backgroundColor: p.t.chrome, maxHeight: maxSection, width: dockWidth }];
 
   return <Animated.View nativeID="joon-navigator" style={[styles.dock, { bottom: p.bottom, backgroundColor: p.t.chrome }, dockStyle]}>
@@ -223,6 +223,7 @@ const styles = StyleSheet.create({
   addressText: { minWidth: 0, flex: 1, height: 38, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 10, gap: 6 },
   input: { flex: 1, minWidth: 20, height: 38, paddingHorizontal: 10, outlineStyle: 'none' as any, fontSize: 15 },
   homePill: { minWidth: 56, maxWidth: 220, height: 40, flexShrink: 0, flexDirection: 'row', alignItems: 'center', gap: 7, paddingHorizontal: 12, borderRadius: 22 },
+  streamPill: { maxWidth: 220, paddingHorizontal: 16 },
   homeText: { maxWidth: 170, fontSize: 14, fontWeight: '500' },
   panel: { width: '100%', flexShrink: 0, borderTopLeftRadius: 22, borderTopRightRadius: 22, overflow: 'hidden' },
   panelScroll: { flexShrink: 1 },

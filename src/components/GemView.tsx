@@ -1224,6 +1224,23 @@ const PROTOCOL_GUIDES = [
 
 function Welcome({ t, onLink }: { t: Theme; onLink: (url: string) => void }) {
   const { height } = useWindowDimensions();
+  const [downloadingApk, setDownloadingApk] = useState(false);
+  const installAndroid = () => {
+    if (Platform.OS !== 'web') return;
+    setDownloadingApk(true);
+    void fetch('https://api.github.com/repos/scientiac/joon/releases/latest', {
+      headers: { Accept: 'application/vnd.github+json' },
+    }).then(async (response) => {
+      if (!response.ok) throw new Error(`GitHub returned ${response.status}`);
+      const release = await response.json();
+      const apk = release.assets?.find((asset: { name?: string }) => asset.name?.toLowerCase().endsWith('.apk'));
+      if (!apk?.browser_download_url) throw new Error('The latest release has no APK asset.');
+      window.location.assign(apk.browser_download_url);
+    }).catch(() => {
+      // The release page remains useful if GitHub's API is rate limited or unavailable.
+      window.location.assign('https://github.com/scientiac/joon/releases/latest');
+    }).finally(() => setDownloadingApk(false));
+  };
   return (
     <View style={[styles.welcome, { minHeight: height * 0.7 }]}>
       <Image source={MOON} style={styles.welcomeMoon} accessible={false} fadeDuration={0} />
@@ -1239,6 +1256,14 @@ function Welcome({ t, onLink }: { t: Theme; onLink: (url: string) => void }) {
           ))}
         </View>
       </View>
+      <Button
+        t={t}
+        label="Install on Android"
+        icon="download-outline"
+        variant="tonal"
+        loading={downloadingApk}
+        onPress={installAndroid}
+      />
     </View>
   );
 }
