@@ -8,6 +8,7 @@ import {
   StyleSheet,
   Text,
   View,
+  Vibration,
   useWindowDimensions,
   type FlatList,
   type NativeScrollEvent,
@@ -84,6 +85,11 @@ export type Find = { query: string; line: number; occ: number };
 const MEDIA_VIEWABILITY = { itemVisiblePercentThreshold: 1, minimumViewTime: 80 };
 const TOP_EPS = 1; // absorb sub-pixel rounding at y = 0 on Android
 
+// Haptic tick for long-press interactions so the user knows when to release.
+const hapticTick = () => {
+  Vibration.vibrate(10);
+};
+
 type Ctx = Pick<
   Props,
   | 't'
@@ -92,6 +98,7 @@ type Ctx = Pick<
   | 'tabSwipeGesture'
   | 'visited'
   | 'onMedia'
+  | 'onAutoMedia'
   | 'onView'
   | 'onLink'
   | 'onInputRequest'
@@ -422,8 +429,8 @@ export const GemView = memo(
     }, [onAutoMedia, triggerVisibleMedia]);
 
     const ctx = useMemo<Ctx>(
-      () => ({ t, pageHost, pageScheme, tabSwipeGesture, visited, onMedia, onView, onLink, onInputRequest, onLinkMenu, onSaveFile, onAddToFeed, find, onSelectText, inlineMedia, mediaRef, onImageReady }),
-      [t, pageHost, pageScheme, tabSwipeGesture, visited, onMedia, onView, onLink, onInputRequest, onLinkMenu, onSaveFile, onAddToFeed, find, onSelectText, inlineMedia, mediaRef, onImageReady],
+      () => ({ t, pageHost, pageScheme, tabSwipeGesture, visited, onMedia, onAutoMedia, onView, onLink, onInputRequest, onLinkMenu, onSaveFile, onAddToFeed, find, onSelectText, inlineMedia, mediaRef, onImageReady }),
+      [t, pageHost, pageScheme, tabSwipeGesture, visited, onMedia, onAutoMedia, onView, onLink, onInputRequest, onLinkMenu, onSaveFile, onAddToFeed, find, onSelectText, inlineMedia, mediaRef, onImageReady],
     );
     const gopherPage = lines.length > 0 && lines.every((l) => (l as any).gopher || l.kind === 'notice');
     // Keep ANSI art mounted across long scrolls so returning to it never remounts and hitches mid-fling.
@@ -722,9 +729,10 @@ function GopherRow({ line, index, ctx }: { line: Line; index: number; ctx: Ctx }
     return (
       <Pressable
         onPress={() => ctx.onLink(href)}
-        onLongPress={(e) =>
+        onLongPress={(e) => {
+          hapticTick();
           ctx.onLinkMenu(href, stripAnsi(line.label), { x: e.nativeEvent.pageX, y: e.nativeEvent.pageY })
-        }
+        }}
         android_ripple={{ color: t.ripple }}
         accessibilityRole="link"
         accessibilityHint={href}
@@ -736,7 +744,7 @@ function GopherRow({ line, index, ctx }: { line: Line; index: number; ctx: Ctx }
   }
 
   return (
-    <Pressable onLongPress={() => ctx.onSelectText?.(index)} style={[styles.gopherRow, { height: h }]}>
+    <Pressable onLongPress={() => { hapticTick(); ctx.onSelectText?.(index) }} style={[styles.gopherRow, { height: h }]}>
       {content}
     </Pressable>
   );
@@ -757,7 +765,7 @@ const GemLine = memo(function GemLine({ line, index, ctx, media }: { line: Line;
       const h = HEADINGS[line.level];
       const headingText = (
         <Text
-          onLongPress={() => ctx.onSelectText?.(index)}
+          onLongPress={() => { hapticTick(); ctx.onSelectText?.(index) }}
           accessibilityRole="header"
           style={{
             color: line.level === 3 ? t.accent : line.level === 5 ? t.muted : t.fg,
@@ -806,7 +814,7 @@ const GemLine = memo(function GemLine({ line, index, ctx, media }: { line: Line;
           ) : (
             <Text style={[body, { color: t.accent, minWidth: line.marker ? 18 * s : undefined }]}>{bullet}</Text>
           )}
-          <Text onLongPress={() => ctx.onSelectText?.(index)} style={[body, styles.flex]}>
+          <Text onLongPress={() => { hapticTick(); ctx.onSelectText?.(index) }} style={[body, styles.flex]}>
             {hi(line.text, line.fmt)}
           </Text>
         </View>
@@ -841,7 +849,7 @@ const GemLine = memo(function GemLine({ line, index, ctx, media }: { line: Line;
                 />
               ) : (
                 <Text
-                  onLongPress={() => ctx.onSelectText?.(index)}
+                  onLongPress={() => { hapticTick(); ctx.onSelectText?.(index) }}
                   textBreakStrategy="simple"
                   android_hyphenationFrequency="none"
                   style={[styles.gopherLineText, { color: t.fg, fontSize, lineHeight, paddingHorizontal: 12 }]}
@@ -872,7 +880,7 @@ const GemLine = memo(function GemLine({ line, index, ctx, media }: { line: Line;
           onPress={() => ctx.onView(line.uri)}
           onLongPress={
             line.url && line.base64
-              ? (e) => ctx.onLinkMenu(line.url!, fileName(line.url!), { x: e.nativeEvent.pageX, y: e.nativeEvent.pageY })
+              ? (e) => { hapticTick(); ctx.onLinkMenu(line.url!, fileName(line.url!), { x: e.nativeEvent.pageX, y: e.nativeEvent.pageY }) }
               : undefined
           }
           onReady={ctx.onImageReady ? () => ctx.onImageReady!(line.uri) : undefined}
@@ -935,9 +943,10 @@ const GemLine = memo(function GemLine({ line, index, ctx, media }: { line: Line;
           mime={line.mime}
           mutedColor={t.muted}
           style={ctx.inlineMedia ? styles.inlineVideo : styles.image}
-          onLongPress={(e) =>
+          onLongPress={(e) => {
+            hapticTick();
             ctx.onLinkMenu(line.url, fileName(line.url), { x: e.nativeEvent.pageX, y: e.nativeEvent.pageY })
-          }
+          }}
           inline
         />
       );
@@ -954,9 +963,10 @@ const GemLine = memo(function GemLine({ line, index, ctx, media }: { line: Line;
           mime={line.mime}
           mutedColor={t.muted}
           style={styles.image}
-          onLongPress={(e) =>
+          onLongPress={(e) => {
+            hapticTick();
             ctx.onLinkMenu(line.url, fileName(line.url), { x: e.nativeEvent.pageX, y: e.nativeEvent.pageY })
-          }
+          }}
         />
       );
     }
@@ -988,7 +998,7 @@ const GemLine = memo(function GemLine({ line, index, ctx, media }: { line: Line;
       if (line.subtitle) {
         return (
           <Text
-            onLongPress={() => ctx.onSelectText?.(index)}
+            onLongPress={() => { hapticTick(); ctx.onSelectText?.(index) }}
             style={[body, { color: t.muted, fontSize: 17 * s, lineHeight: 24 * s, marginBottom: 4 }]}
           >
             {hi(line.text, line.fmt, 17 * s)}
@@ -996,7 +1006,7 @@ const GemLine = memo(function GemLine({ line, index, ctx, media }: { line: Line;
         );
       }
       return (
-        <Text onLongPress={() => ctx.onSelectText?.(index)} style={body}>
+        <Text onLongPress={() => { hapticTick(); ctx.onSelectText?.(index) }} style={body}>
           {hasAnsi(line.text) ? <Ansi text={line.text} t={t} /> : hi(line.text, line.fmt)}
         </Text>
       );
@@ -1036,6 +1046,7 @@ function LinkLine({
         onToggle={() => ctx.onMedia(href)}
         onMenu={(at) => ctx.onLinkMenu(href, line.label, at)}
         onView={ctx.onView}
+        onAutoMedia={ctx.onAutoMedia}
       />
     );
   }
@@ -1084,7 +1095,7 @@ function LinkLine({
       <View style={styles.linkClip}>
         <Pressable
           onPress={() => (line.input ? ctx.onInputRequest?.(href, line.label) : ctx.onLink(href))}
-          onLongPress={(e) => ctx.onLinkMenu(href, line.label, { x: e.nativeEvent.pageX, y: e.nativeEvent.pageY })}
+          onLongPress={(e) => { hapticTick(); ctx.onLinkMenu(href, line.label, { x: e.nativeEvent.pageX, y: e.nativeEvent.pageY }) }}
           android_ripple={{ color: t.ripple }}
           accessibilityRole="link"
           accessibilityHint={href}
@@ -1129,7 +1140,7 @@ function LinkLine({
       </View>
       {!!line.desc && (
         <Text
-          onLongPress={() => ctx.onSelectText?.(index)}
+          onLongPress={() => { hapticTick(); ctx.onSelectText?.(index) }}
           style={[
             body,
             {
@@ -1251,7 +1262,7 @@ const QuoteBlock = memo(function QuoteBlock({ entries, ctx }: { entries: QuoteEn
       return (
         <Text
           key={index}
-          onLongPress={() => ctx.onSelectText?.(index)}
+          onLongPress={() => { hapticTick(); ctx.onSelectText?.(index) }}
           style={[body, gap > 0 && { marginTop: gap }]}
         >
           {line.fmt ? (
@@ -1404,7 +1415,7 @@ function TableBlock({ line, index, ctx }: { line: Extract<Line, { kind: 'table' 
         ]}
       >
         <Text
-          onLongPress={() => ctx.onSelectText?.(index)}
+          onLongPress={() => { hapticTick(); ctx.onSelectText?.(index) }}
           style={{
             color: t.fg,
             fontSize: cellFont,
@@ -1564,7 +1575,7 @@ const AnsiBlock = memo(function AnsiBlock({
     () => [styles.gopherLineText, { color: t.fg, fontSize, lineHeight }],
     [t.fg, fontSize, lineHeight],
   );
-  const handleLongPress = useCallback(() => onSelectText?.(index), [onSelectText, index]);
+  const handleLongPress = useCallback(() => { hapticTick(); onSelectText?.(index) }, [onSelectText, index]);
 
   // Flatten every line+span into one flat list of styled nodes inside a single outer
   // <Text>. Line breaks between lines are preserved as \n text nodes so the art

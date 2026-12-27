@@ -7,6 +7,7 @@ import {
   StyleSheet,
   Text,
   View,
+  Vibration,
   useWindowDimensions,
   type GestureResponderEvent,
 } from 'react-native';
@@ -47,6 +48,7 @@ export function MediaCard({
   onToggle,
   onMenu,
   onView,
+  onAutoMedia,
 }: {
   t: Theme;
   kind: MediaKind;
@@ -57,59 +59,77 @@ export function MediaCard({
   onToggle: () => void;
   onMenu: (at: { x: number; y: number }) => void;
   onView: (uri: string) => void;
+  onAutoMedia?: (href: string) => void;
 }) {
   const open = media && media.state !== 'error';
   const name = fileName(href);
   const subtitle = label === href || label === name ? displayUrl(href).host : name;
 
-  if (inlineMedia) {
-    const preview = media?.state === 'image' ? (
-      <FittedImage
-        uri={media.uri}
-        style={styles.inlinePreview}
-        mutedColor={t.muted}
-        onPress={() => onView(media.uri)}
-        onLongPress={(e) => onMenu({ x: e.nativeEvent.pageX, y: e.nativeEvent.pageY })}
-      />
-    ) : media?.state === 'audio' ? (
-      <AudioPlayerView
-        t={t}
-        base64={media.base64}
-        mime={media.mime}
-        autoPlay={media.autoPlay}
-        onLongPress={(e) => onMenu({ x: e.nativeEvent.pageX, y: e.nativeEvent.pageY })}
-        inline
-      />
-    ) : media?.state === 'video' ? (
-      <VideoPlayerView
-        base64={media.base64}
-        mime={media.mime}
-        mutedColor={t.muted}
-        style={styles.inlinePreview}
-        onLongPress={(e) => onMenu({ x: e.nativeEvent.pageX, y: e.nativeEvent.pageY })}
-        inline
-      />
-    ) : media?.state === 'loading' ? (
-      <ActivityIndicator color={t.accent} style={styles.inlineLoading} />
-    ) : null;
+  // Auto-load inline media once when it first renders (useEffect so we don't setState during render).
+  useEffect(() => {
+    if (inlineMedia && !media && onAutoMedia) {
+      onAutoMedia(href);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [inlineMedia, media, onAutoMedia, href]);
 
-    return (
-      <View style={styles.inlineWrap}>
-        {!!label && (
-          <Text style={[styles.inlineAlt, { color: t.muted }]}>
-            <EmojiText text={label} monochrome={t.monochromeEmoji} />
-          </Text>
-        )}
-        {preview}
-      </View>
-    );
+  if (inlineMedia) {
+    // On load error, fall through to the normal card rendering below.
+    if (media?.state !== 'error') {
+      const isLoading = !media || media.state === 'loading';
+
+      return (
+        <View style={styles.inlineWrap}>
+          {!!label && (
+            <Text style={[styles.inlineAlt, { color: t.muted }]}>
+              <EmojiText text={label} monochrome={t.monochromeEmoji} />
+            </Text>
+          )}
+          {/* Fixed-height box so the page never jumps while loading / loading stops. */}
+          <View style={[styles.inlinePreviewBox]}>
+            {isLoading ? (
+              <View style={styles.inlineSpinnerBox}>
+                <ActivityIndicator color={t.accent} style={styles.inlineLoading} />
+              </View>
+            ) : media?.state === 'image' ? (
+              <FittedImage
+                uri={media.uri}
+                style={styles.inlinePreview}
+                mutedColor={t.muted}
+                onPress={() => onView(media.uri)}
+                onLongPress={(e) => { Vibration.vibrate(10); onMenu({ x: e.nativeEvent.pageX, y: e.nativeEvent.pageY }) }}
+              />
+            ) : media?.state === 'audio' ? (
+              <AudioPlayerView
+                t={t}
+                base64={media.base64}
+                mime={media.mime}
+                autoPlay={media.autoPlay}
+                onLongPress={(e) => { Vibration.vibrate(10); onMenu({ x: e.nativeEvent.pageX, y: e.nativeEvent.pageY }) }}
+                inline
+              />
+            ) : media?.state === 'video' ? (
+              <VideoPlayerView
+                base64={media.base64}
+                mime={media.mime}
+                mutedColor={t.muted}
+                style={styles.inlinePreview}
+                onLongPress={(e) => { Vibration.vibrate(10); onMenu({ x: e.nativeEvent.pageX, y: e.nativeEvent.pageY }) }}
+                inline
+              />
+            ) : null}
+          </View>
+        </View>
+      );
+    }
+    // fall through to the normal card below on error
   }
 
   return (
     <View style={[styles.card, { backgroundColor: t.surface }]}>
       <Pressable
         onPress={onToggle}
-        onLongPress={(e) => onMenu({ x: e.nativeEvent.pageX, y: e.nativeEvent.pageY })}
+        onLongPress={(e) => { Vibration.vibrate(10); onMenu({ x: e.nativeEvent.pageX, y: e.nativeEvent.pageY }) }}
         android_ripple={{ color: t.ripple }}
         accessibilityRole="button"
         accessibilityLabel={`${KIND_LABEL[kind]}: ${label}`}
@@ -149,7 +169,7 @@ export function MediaCard({
           style={styles.preview}
           mutedColor={t.muted}
           onPress={() => onView(media.uri)}
-          onLongPress={(e) => onMenu({ x: e.nativeEvent.pageX, y: e.nativeEvent.pageY })}
+          onLongPress={(e) => { Vibration.vibrate(10); onMenu({ x: e.nativeEvent.pageX, y: e.nativeEvent.pageY }) }}
         />
       )}
       {media?.state === 'audio' && (
@@ -159,7 +179,7 @@ export function MediaCard({
             base64={media.base64}
             mime={media.mime}
             autoPlay={media.autoPlay}
-            onLongPress={(e) => onMenu({ x: e.nativeEvent.pageX, y: e.nativeEvent.pageY })}
+            onLongPress={(e) => { Vibration.vibrate(10); onMenu({ x: e.nativeEvent.pageX, y: e.nativeEvent.pageY }) }}
           />
         </Animated.View>
       )}
@@ -171,7 +191,7 @@ export function MediaCard({
             autoPlay={media.autoPlay}
             mutedColor={t.muted}
             style={styles.video}
-            onLongPress={(e) => onMenu({ x: e.nativeEvent.pageX, y: e.nativeEvent.pageY })}
+            onLongPress={(e) => { Vibration.vibrate(10); onMenu({ x: e.nativeEvent.pageX, y: e.nativeEvent.pageY }) }}
           />
         </Animated.View>
       )}
@@ -740,5 +760,7 @@ const styles = StyleSheet.create({
   inlineWrap: { marginVertical: 6 },
   inlineAlt: { fontSize: 12, marginBottom: 4, marginLeft: 4 },
   inlinePreview: { width: '100%', borderRadius: 12, overflow: 'hidden', marginBottom: 6 },
-  inlineLoading: { marginBottom: 6 },
+  inlinePreviewBox: { width: '100%', borderRadius: 12, overflow: 'hidden', minHeight: 100 },
+  inlineSpinnerBox: { width: '100%', height: 100, alignItems: 'center', justifyContent: 'center' },
+  inlineLoading: { marginBottom: 0 },
 });
