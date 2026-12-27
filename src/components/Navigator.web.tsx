@@ -36,6 +36,9 @@ export const Navigator = memo(function Navigator(p: NavigatorProps) {
   const rowHeight = narrow ? 108 : COLLAPSED;
   const closedControlsWidth = 86;
   const closedPillInset = 16;
+  const closedPillGap = Math.max(8, Math.min(48, screenWidth - 24 - COLLAPSED - closedControlsWidth - closedPillInset - 120));
+  const pillMaxWidth = Math.max(48, Math.min(220, screenWidth - 24 - COLLAPSED - closedControlsWidth - closedPillInset - closedPillGap - 2));
+  const pillTextMaxWidth = Math.max(0, pillMaxWidth - 56);
   const maxSection = Math.max(120, screenHeight - p.bottom - rowHeight - 16);
   const [address, setAddress] = useState(p.url.startsWith('about:') ? '' : p.url);
   const [expandedToast, setExpandedToast] = useState(false);
@@ -75,8 +78,8 @@ export const Navigator = memo(function Navigator(p: NavigatorProps) {
   useAnimatedReaction(
     () => {
       if (openV.get() > 0.98) return 0;
-      if (hasOffer.get()) return pillW.get() + 8;
-      return hasHome.get() && p.atEnd.get() > 0.5 ? pillW.get() + 8 : 0;
+      if (hasOffer.get()) return pillW.get() + closedPillGap + 2;
+      return hasHome.get() && p.atEnd.get() > 0.5 ? pillW.get() + closedPillGap + 2 : 0;
     },
     (target, previous) => {
       if (target !== previous) pillExtra.set(withSpring(target, SPRING));
@@ -94,13 +97,13 @@ export const Navigator = memo(function Navigator(p: NavigatorProps) {
       width: COLLAPSED + openV.get() * (dockWidth - COLLAPSED) + (1 - openV.get()) * (closedControlsWidth + extra + (extra > 4 ? closedPillInset : 0)),
       height: COLLAPSED + openV.get() * (rowHeight - COLLAPSED) + sectionH.get(),
     };
-  }, [dockWidth, rowHeight]);
+  }, [dockWidth, rowHeight, closedPillGap]);
   const rowWidthStyle = useAnimatedStyle(() => {
     const extra = pillExtra.get();
     return {
       width: COLLAPSED + openV.get() * (dockWidth - COLLAPSED) + (1 - openV.get()) * (closedControlsWidth + extra + (extra > 4 ? closedPillInset : 0)),
     };
-  }, [dockWidth]);
+  }, [dockWidth, closedPillGap]);
   const pillStyle = useAnimatedStyle(() => ({ opacity: openV.get() < 0.1 && pillExtra.get() > 4 ? 1 : 0 }));
 
   useEffect(() => {
@@ -160,10 +163,10 @@ export const Navigator = memo(function Navigator(p: NavigatorProps) {
       {!narrow && control('home-outline', 'Home', p.onHome, false, p.atHome)}
     </>}
   </View>;
-  const homePill = p.siteHome && !p.selecting ? <Pressable onLayout={(event) => pillW.set(event.nativeEvent.layout.width)} accessibilityRole="button" accessibilityLabel={p.siteHome.current ? `Scroll to top of ${p.siteHome.label}` : `Go to ${p.siteHome.label} home`} onPress={() => p.onSiteHome(p.siteHome!.url)} onLongPress={(event) => p.onSiteHomeMenu(p.siteHome!.url, p.siteHome!.label, { x: event.nativeEvent.pageX, y: event.nativeEvent.pageY })} {...({ onContextMenu: (event: MouseEvent) => { event.preventDefault(); p.onSiteHomeMenu(p.siteHome!.url, p.siteHome!.label, { x: event.pageX, y: event.pageY }); } } as any)} style={[styles.homePill, buttonStyle, { backgroundColor: p.t.surface }]}>
-    <SchemeIcon url={p.siteHome.url} size={16} color={p.t.accent} /><Text numberOfLines={1} style={[styles.homeText, { color: p.t.fg }]}>{p.siteHome.label}</Text>
+  const homePill = p.siteHome && !p.selecting ? <Pressable onLayout={(event) => pillW.set(event.nativeEvent.layout.width)} accessibilityRole="button" accessibilityLabel={p.siteHome.current ? `Scroll to top of ${p.siteHome.label}` : `Go to ${p.siteHome.label} home`} onPress={() => p.onSiteHome(p.siteHome!.url)} onLongPress={(event) => p.onSiteHomeMenu(p.siteHome!.url, p.siteHome!.label, { x: event.nativeEvent.pageX, y: event.nativeEvent.pageY })} {...({ onContextMenu: (event: MouseEvent) => { event.preventDefault(); p.onSiteHomeMenu(p.siteHome!.url, p.siteHome!.label, { x: event.pageX, y: event.pageY }); } } as any)} style={[styles.homePill, { maxWidth: pillMaxWidth }, buttonStyle, { backgroundColor: p.t.surface }]}>
+    <SchemeIcon url={p.siteHome.url} size={16} color={p.t.accent} /><Text numberOfLines={1} style={[styles.homeText, { maxWidth: pillTextMaxWidth, color: p.t.fg }]}>{p.siteHome.label}</Text>
   </Pressable> : null;
-  const streamPill = p.streamOffer && !p.selecting ? <Pressable onLayout={(event) => pillW.set(event.nativeEvent.layout.width)} onPress={p.streamOffer.onPress} style={[styles.homePill, styles.streamPill, buttonStyle, { backgroundColor: p.t.accentSoft }]}><Ionicons name="radio-outline" size={16} color={p.t.onAccentSoft} /><Text numberOfLines={1} style={[styles.homeText, { color: p.t.onAccentSoft }]}>{p.streamOffer.label}</Text></Pressable> : null;
+  const streamPill = p.streamOffer && !p.selecting ? <Pressable onLayout={(event) => pillW.set(event.nativeEvent.layout.width)} onPress={p.streamOffer.onPress} style={[styles.homePill, styles.streamPill, { maxWidth: pillMaxWidth }, buttonStyle, { backgroundColor: p.t.accentSoft }]}><Ionicons name="radio-outline" size={16} color={p.t.onAccentSoft} /><Text numberOfLines={1} style={[styles.homeText, { maxWidth: pillTextMaxWidth, color: p.t.onAccentSoft }]}>{p.streamOffer.label}</Text></Pressable> : null;
   const panelStyle = [styles.panel, { backgroundColor: p.t.chrome, maxHeight: maxSection, width: dockWidth }];
 
   return <Animated.View nativeID="joon-navigator" style={[styles.dock, { bottom: p.bottom, backgroundColor: p.t.chrome }, dockStyle]}>
@@ -175,7 +178,7 @@ export const Navigator = memo(function Navigator(p: NavigatorProps) {
           {control('arrow-forward', 'Forward', p.onForward, false, !p.canForward)}
         </View>
         <Pressable accessibilityRole="button" accessibilityLabel={p.loading ? 'Stop loading' : 'Open navigator'} onPress={p.loading ? p.onStop : p.onOpen} style={[styles.circle, buttonStyle]}>
-          {p.loading ? <View style={styles.loadingMark}><ActivityIndicator size="small" style={styles.loadingSpinner} color={p.t.accent} /><View pointerEvents="none" style={styles.loadingCrossCenter}><Ionicons name="close" size={14} color={p.t.accent} /></View></View> : <Ionicons name="compass-outline" size={26} color={p.t.accent} />}
+          {p.loading ? <View style={styles.loadingMark}><ActivityIndicator size="small" style={styles.loadingSpinner} color={p.t.accent} /><View pointerEvents="none" style={styles.loadingCrossCenter}><Text style={[styles.loadingCrossText, { color: p.t.accent }]}>×</Text></View></View> : <Ionicons name="compass-outline" size={26} color={p.t.accent} />}
         </Pressable>
       </> : narrow ? <>
         <View style={styles.narrowTop}>
@@ -237,6 +240,7 @@ const styles = StyleSheet.create({
   loadingMark: { width: 26, height: 26, alignItems: 'center', justifyContent: 'center' },
   loadingSpinner: { position: 'absolute', left: 0, top: 0, width: 26, height: 26 },
   loadingCrossCenter: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, alignItems: 'center', justifyContent: 'center' },
+  loadingCrossText: { width: 18, height: 18, fontSize: 17, lineHeight: 18, textAlign: 'center', fontWeight: '500' },
   closedPillSlot: { position: 'absolute', left: 16, top: 8, flexShrink: 0, maxWidth: 240 },
   closedControls: { width: 84, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 0, marginRight: 2 },
   control: { width: 42, height: 42, flexShrink: 0, borderRadius: 22, alignItems: 'center', justifyContent: 'center' },
