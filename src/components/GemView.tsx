@@ -1037,6 +1037,11 @@ const GemLine = memo(function GemLine({ line, index, ctx, media }: { line: Line;
       );
     }
     default:
+      // Empty gemtext lines are paragraph spacing. An empty Text collapses on
+      // the web, unlike Android's Text view, so keep its body-line height explicit.
+      if (line.text === '') {
+        return <View style={{ height: body.lineHeight, flexShrink: 0 }} />;
+      }
       if (line.subtitle) {
         return (
           <Text
@@ -1246,6 +1251,7 @@ function Welcome({ t, onLink }: { t: Theme; onLink: (url: string) => void }) {
       <Image source={MOON} style={styles.welcomeMoon} accessible={false} fadeDuration={0} />
       <Text style={[styles.welcomeTitle, { color: t.fg }]}>Joon</Text>
       <Text style={[styles.welcomeText, { color: t.muted }]}>Explore the smolweb.</Text>
+      <Text style={[styles.welcomeText, { color: t.muted }]}>Not sure where to start? Try 3o14.com in the URL bar.</Text>
       <View style={styles.protocolGuide}>
         <Text style={[styles.protocolGuideTitle, { color: t.muted }]}>Explore a protocol</Text>
         <View style={styles.protocolGuideLinks}>
