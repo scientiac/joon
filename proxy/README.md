@@ -34,3 +34,5 @@ Routes: `/fetch` Gemini, `/titan` Titan, `/tcp` raw TCP protocols, `/tls` TLS
 protocols and client identities, `/guppy` Guppy UDP, `/stream` Gemini live
 responses, `/adopt` and `/cancel` promoted streams, `/keygen` RSA identities,
 and `GET /health`.
+
+Running via cloudflared on my phone.
