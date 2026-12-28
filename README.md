@@ -9,9 +9,14 @@
 Joon supports Gemini, Titan, Gopher, Gophers, Gopher+, Finger, Spartan, Nex, Guppy, Scroll, Misfin, and Joonkiri feeds.
 
 <p align="center">
-  <img src="fastlane/metadata/android/en-US/images/phoneScreenshots/1.png" width="30%" alt="Joon home screen">
-  <img src="fastlane/metadata/android/en-US/images/phoneScreenshots/2.png" width="30%" alt="A Gemini page in Joon">
-  <img src="fastlane/metadata/android/en-US/images/phoneScreenshots/4.png" width="30%" alt="Joon settings">
+  <img src="fastlane/metadata/android/en-US/images/phoneScreenshots/1.png" width="24%" alt="Joon home screen">
+  <img src="fastlane/metadata/android/en-US/images/phoneScreenshots/2.png" width="24%" alt="A Gemini page in Joon">
+  <img src="fastlane/metadata/android/en-US/images/phoneScreenshots/3.png" width="24%" alt="Find in page in Joon">
+</p>
+<p align="center">
+  <img src="fastlane/metadata/android/en-US/images/phoneScreenshots/4.png" width="24%" alt="Joon settings">
+  <img src="fastlane/metadata/android/en-US/images/phoneScreenshots/5.png" width="24%" alt="Joon identities">
+  <img src="fastlane/metadata/android/en-US/images/phoneScreenshots/6.png" width="24%" alt="Another Joon screen">
 </p>
 
 ---
@@ -30,7 +35,7 @@ Get the latest APK from [GitHub Releases](https://github.com/scientiac/joon/rele
 
 <p align="center">
   <a href="https://apps.obtainium.imranr.dev/redirect?r=obtainium://app/%7B%22id%22%3A%22space.scientiac.joon%22%2C%22url%22%3A%22https%3A%2F%2Fgithub.com%2Fscientiac%2Fjoon%22%2C%22author%22%3A%22scientiac%22%2C%22name%22%3A%22Joon%22%7D">
-    <img src="images/badge_obtainium.png" alt="Get Joon on Obtainium">
+    <img src="images/badge_obtainium.png" width="180" alt="Get Joon on Obtainium">
   </a>
 </p>
 
