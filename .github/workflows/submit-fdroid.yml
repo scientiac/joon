@@ -1,0 +1,40 @@
+name: Submit to F-Droid
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Published Joon release version (for example 1.15.2)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  submit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: master
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+
+      - name: Require configured F-Droid access
+        env:
+          FDROID_GITLAB_PROJECT: ${{ vars.FDROID_GITLAB_PROJECT }}
+          FDROID_GITLAB_TOKEN: ${{ secrets.FDROID_GITLAB_TOKEN }}
+        run: |
+          test -n "$FDROID_GITLAB_PROJECT" || { echo "Set repository variable FDROID_GITLAB_PROJECT to your GitLab fdroiddata fork path." >&2; exit 1; }
+          test -n "$FDROID_GITLAB_TOKEN" || { echo "Set secret FDROID_GITLAB_TOKEN to a GitLab API token with api scope." >&2; exit 1; }
+
+      - name: Open or update F-Droid merge request
+        env:
+          APP_RELEASE: ${{ inputs.version }}
+          FDROID_GITLAB_PROJECT: ${{ vars.FDROID_GITLAB_PROJECT }}
+          FDROID_GITLAB_TOKEN: ${{ secrets.FDROID_GITLAB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/submit-fdroid.js

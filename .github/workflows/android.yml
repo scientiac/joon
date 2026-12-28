@@ -69,8 +69,6 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write # needed to create releases on tag pushes
-    env:
-      VERSION_CODE: ${{ github.run_number }} # read by app.config.js
     steps:
       - uses: actions/checkout@v5
 
@@ -84,6 +82,15 @@ jobs:
           distribution: temurin
           java-version: 17
 
+      - name: Set stable arm64 version code
+        run: |
+          BASE_CODE=$(node -p "require('./app.json').expo.android.versionCode")
+          if ! [[ "$BASE_CODE" =~ ^[0-9]+$ ]]; then
+            echo "app.json expo.android.versionCode must be an integer." >&2
+            exit 1
+          fi
+          echo "VERSION_CODE=$((BASE_CODE * 10 + 2))" >> "$GITHUB_ENV"
+
       # Gradle caching is off: the React Native dependency cache is ~750 MB, and its
       # upload stalling marked otherwise-successful builds "cancelled".
       - uses: gradle/actions/setup-gradle@v5
@@ -94,6 +101,9 @@ jobs:
 
       - name: Typecheck
         run: npx tsc --noEmit
+
+      - name: Check F-Droid release metadata
+        run: node scripts/check-fdroid-metadata.js
 
       # Generates the android/ project from app.json + app.config.js (Continuous Native Generation).
       - name: Prebuild

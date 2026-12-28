@@ -1,5 +1,7 @@
-Joon is a small, quiet browser for Gemini, the text-first corner of the internet often called the smolweb. Gopher and Finger work too.
+Joon is a small Android browser for Gemini and the smolweb.
 
-The page fills the screen. Everything else, from the address and tabs to bookmarks and settings, waits in one floating button.
+Browse Gemini, Gopher, Gophers, Gopher+, Finger, Spartan, Nex, Guppy and Scroll. Use Titan to publish and Misfin to send messages.
 
-Joon has no accounts, ads or tracking. It is open source under the MIT licence.
+One floating navigator holds addresses, tabs, history, bookmarks, identities and settings. Pages support ANSI colour, Markdown, media and live streams. Joonkiri reads Gemfeed, Atom, RSS, RDF and JSON Feed.
+
+Joon has no accounts, ads or tracking. It is open source under the MIT licence and does not require Google Play services.
