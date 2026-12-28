@@ -32,7 +32,7 @@ import Animated, {
 } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
 import { hasAnsi, isEmptyAnsiStyle, parseAnsi, parseAnsiBlock, stripAnsi, type AnsiSpan, type AnsiStyle } from '../ansi';
-import { MONO, MONO_BOLD } from '../fonts';
+import { HAND, MONO, MONO_BOLD } from '../fonts';
 import type { Line } from '../gemtext';
 import { parseInline, type TextFormat } from '../inline';
 import type { Theme } from '../theme';
@@ -273,6 +273,28 @@ export const GemView = memo(
     const draggingSV = useSharedValue(0);
     const momentumSV = useSharedValue(0);
     const [pullEnabled, setPullEnabled] = useState(startsAtTop);
+    const webPullStartY = useRef<number | null>(null);
+    const webPullTriggered = useRef(false);
+    const onWebPullStart = useCallback((event: any) => {
+      if (Platform.OS !== 'web' || !canRefresh || refreshing) return;
+      const touch = event.nativeEvent?.touches?.[0];
+      const y = touch?.pageY ?? event.nativeEvent?.pageY;
+      if (typeof y !== 'number' || (scrollY?.get() ?? 0) > TOP_EPS) return;
+      webPullStartY.current = y;
+      webPullTriggered.current = false;
+    }, [canRefresh, refreshing, scrollY]);
+    const onWebPullMove = useCallback((event: any) => {
+      if (Platform.OS !== 'web' || webPullStartY.current === null || webPullTriggered.current) return;
+      const touch = event.nativeEvent?.touches?.[0];
+      const y = touch?.pageY ?? event.nativeEvent?.pageY;
+      if (typeof y !== 'number' || y - webPullStartY.current < 72) return;
+      webPullTriggered.current = true;
+      onRefresh();
+    }, [onRefresh]);
+    const onWebPullEnd = useCallback(() => {
+      webPullStartY.current = null;
+      webPullTriggered.current = false;
+    }, []);
     const setPullAtTop = useCallback(
       (next: boolean) => {
         atTopSV.set(next);
@@ -312,6 +334,8 @@ export const GemView = memo(
     );
     const onTouchCancel = useCallback(() => {
       draggingSV.set(0);
+      webPullStartY.current = null;
+      webPullTriggered.current = false;
     }, [draggingSV]);
     useAnimatedReaction(
       () => (canRefresh && scrollY ? scrollY.get() <= TOP_EPS : null),
@@ -375,9 +399,16 @@ export const GemView = memo(
     // On a stream, end the viewport right above the navigator/input/keyboard so older
     // content clips at the top and the newest lines are never covered.
     const viewportOcclusionStyle = useAnimatedStyle(() => {
-      if ((!follow && !reserveNavigatorSpace) || !navTop) return { paddingBottom: 0 };
+      if (!follow || !navTop) return { paddingBottom: 0 };
       const maxPad = Math.max(0, screenH - insets.top - 24);
       return { paddingBottom: Math.min(maxPad, Math.max(0, navTop.get())) };
+    });
+    // Add scrollable space after the page instead of shrinking its viewport. This lets
+    // short pages scroll their final lines above the floating navigator on narrow screens.
+    const contentOcclusionStyle = useAnimatedStyle(() => {
+      if (!reserveNavigatorSpace || !navTop) return { height: 0 };
+      const maxPad = Math.max(0, screenH - insets.top - 24);
+      return { height: Math.min(maxPad, Math.max(0, navTop.get())) };
     });
     // Follow the viewport resize on the same UI-thread frame (no lag behind keyboard/peel).
     useAnimatedReaction(
@@ -477,6 +508,9 @@ export const GemView = memo(
             onMomentumScrollBegin={onMomentumScrollBegin}
             onMomentumScrollEnd={onMomentumScrollEnd}
             onTouchCancel={onTouchCancel}
+            onTouchStart={onWebPullStart}
+            onTouchMove={onWebPullMove}
+            onTouchEnd={onWebPullEnd}
             scrollEventThrottle={16}
             contentContainerStyle={[styles.content, Platform.OS === 'web' && styles.webPageContent, contentStyle]}
             onLayout={(e) => {
@@ -514,6 +548,7 @@ export const GemView = memo(
                 ))}
               </View>
             </PreScroll>
+            <Animated.View style={contentOcclusionStyle} />
           </Animated.ScrollView>
         </Animated.View>
       );
@@ -544,6 +579,7 @@ export const GemView = memo(
       >
         <Animated.FlatList
           ref={list as any}
+          style={Platform.OS === 'web' ? styles.webPageScroller : undefined}
           data={displayItems}
           extraData={ctx}
           ListHeaderComponent={feedHeader}
@@ -551,6 +587,7 @@ export const GemView = memo(
           onScroll={onScroll}
           scrollEventThrottle={16}
           contentContainerStyle={[styles.content, Platform.OS === 'web' && styles.webPageContent, contentStyle]}
+          ListFooterComponent={<Animated.View style={contentOcclusionStyle} />}
           contentOffset={restoreY ? { x: 0, y: restoreY } : undefined}
           renderItem={renderItem}
           initialNumToRender={hasAnsiArt ? Math.min(displayItems.length, 500) : restoreY ? 200 : 24}
@@ -571,6 +608,9 @@ export const GemView = memo(
           onMomentumScrollBegin={onMomentumScrollBegin}
           onMomentumScrollEnd={onMomentumScrollEnd}
           onTouchCancel={onTouchCancel}
+          onTouchStart={onWebPullStart}
+          onTouchMove={onWebPullMove}
+          onTouchEnd={onWebPullEnd}
           onLayout={(e) => {
             const nextH = e.nativeEvent.layout.height;
             const resized = viewH.current > 0 && Math.abs(nextH - viewH.current) > 0.5;
@@ -1211,6 +1251,11 @@ function LinkLine({
 
 // The app icon's moon on a transparent layer (it fills the middle half of the image).
 const MOON = require('../../assets/moon.png');
+const GITHUB_BADGE = require('../../images/badge_github.png');
+const OBTAINIUM_BADGE = require('../../images/badge_obtainium.png');
+const FDROID_BADGE = require('../../images/badge_fdroid.png');
+const OBTAINIUM_URL = 'https://apps.obtainium.imranr.dev/redirect?r=obtainium://app/%7B%22id%22%3A%22space.scientiac.joon%22%2C%22url%22%3A%22https%3A%2F%2Fgithub.com%2Fscientiac%2Fjoon%22%2C%22author%22%3A%22scientiac%22%2C%22name%22%3A%22Joon%22%7D';
+const GITHUB_RELEASES_URL = 'https://github.com/scientiac/joon/releases/latest';
 
 /** The built-in new-tab page: the moon, the name, and one line of guidance. */
 const PROTOCOL_GUIDES = [
@@ -1260,16 +1305,58 @@ function Welcome({ t, onLink }: { t: Theme; onLink: (url: string) => void }) {
           ))}
         </View>
       </View>
-      <br/>
-      <Button
-        t={t}
-        label="Install on Android"
-        icon="download-outline"
-        variant="tonal"
-        loading={downloadingApk}
-        onPress={installAndroid}
-      />
-      <br/>
+      {Platform.OS === 'web' && (
+        <View style={styles.proxyNote}>
+          <View style={styles.proxyNoteTape} />
+          <Text style={styles.proxyNoteTitle}>A little heads-up</Text>
+          <Text style={styles.proxyNoteText}>
+            The web app’s proxy runs on my phone, so it only works when I’m online and my battery’s holding up. That can make the web version a bit unreliable. For the most dependable Joon experience, I recommend the Android app.
+          </Text>
+        </View>
+      )}
+      {Platform.OS === 'web' ? (
+        <View style={styles.androidInstall}>
+          <View style={styles.androidInstallActions}>
+            <Pressable
+              accessibilityRole="link"
+              accessibilityLabel="Get Joon on Obtainium"
+              onPress={() => window.location.assign(OBTAINIUM_URL)}
+            >
+              <Image source={OBTAINIUM_BADGE} style={styles.storeBadge} resizeMode="contain" />
+            </Pressable>
+            <Pressable
+              accessibilityRole="link"
+              accessibilityLabel="View the latest Joon release on GitHub"
+              onPress={() => window.location.assign(GITHUB_RELEASES_URL)}
+            >
+              <Image source={GITHUB_BADGE} style={styles.storeBadge} resizeMode="contain" />
+            </Pressable>
+            <View style={styles.fdroidBadgeGroup}>
+              <Pressable
+                accessibilityRole="text"
+                accessibilityLabel="F-Droid after 4 more months of maintenance"
+                accessibilityState={{ disabled: true }}
+                disabled
+              >
+                <Image source={FDROID_BADGE} style={[styles.storeBadge, styles.disabledStoreBadge]} resizeMode="contain" />
+              </Pressable>
+              <View pointerEvents="none" style={styles.fdroidNote}>
+                <View style={styles.fdroidNoteTape} />
+                <Text style={styles.fdroidNoteText}>After 4 more months</Text>
+              </View>
+            </View>
+          </View>
+        </View>
+      ) : (
+        <Button
+          t={t}
+          label="Install on Android"
+          icon="download-outline"
+          variant="tonal"
+          loading={downloadingApk}
+          onPress={installAndroid}
+        />
+      )}
       <Text style={[styles.welcomeText, { color: t.muted }]}>Not sure where to start?</Text> 
       <Text style={[styles.welcomeText, { color: t.muted }]}>Try `gemini://3o14.com` in the URL bar.</Text>
     </View>
@@ -1721,10 +1808,23 @@ function formatBytes(n: number): string {
 
 const styles = StyleSheet.create({
   fill: { flex: 1 },
+  webPageScroller: { overscrollBehaviorY: 'contain' } as any,
   welcome: { alignItems: 'center', justifyContent: 'center', gap: 12, paddingHorizontal: 32 },
   welcomeMoon: { width: 192, height: 192, marginVertical: -44 }, // moon is ~96 px; trim the transparent margin
   welcomeTitle: { fontSize: 28, fontWeight: '400' },
   welcomeText: { fontSize: 15, lineHeight: 22, textAlign: 'center' },
+  androidInstall: { alignItems: 'center', gap: 8, marginTop: 12 },
+  androidInstallActions: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'center', gap: 12 },
+  fdroidBadgeGroup: { position: 'relative', width: 160, height: 62, alignItems: 'center', justifyContent: 'center' },
+  fdroidNote: { position: 'absolute', top: -4, right: -3, zIndex: 1, maxWidth: 94, paddingHorizontal: 5, paddingTop: 3, paddingBottom: 2, borderWidth: 1, borderColor: '#e6d99e', borderRadius: 3, backgroundColor: '#fff4c4', transform: [{ rotate: '2deg' }] },
+  fdroidNoteTape: { position: 'absolute', top: -3, left: '42%', width: 22, height: 6, backgroundColor: '#d7cb91', opacity: 0.72, transform: [{ rotate: '-3deg' }] },
+  fdroidNoteText: { color: '#514a35', fontFamily: HAND, fontSize: 9, lineHeight: 11, textAlign: 'center' },
+  storeBadge: { width: 160, height: 62 },
+  disabledStoreBadge: { opacity: 0.45 },
+  proxyNote: { position: 'relative', width: '100%', maxWidth: 300, marginTop: 14, paddingHorizontal: 14, paddingTop: 13, paddingBottom: 11, borderRadius: 4, borderWidth: 1, borderColor: '#e6d99e', backgroundColor: '#fff4c4', transform: [{ rotate: '-1deg' }], shadowColor: '#000000', shadowOpacity: 0.14, shadowRadius: 8, shadowOffset: { width: 1, height: 4 }, elevation: 3 },
+  proxyNoteTape: { position: 'absolute', top: -8, left: '42%', width: 58, height: 16, backgroundColor: '#d7cb91', opacity: 0.72, transform: [{ rotate: '3deg' }] },
+  proxyNoteTitle: { marginBottom: 4, color: '#4c452f', fontFamily: HAND, fontSize: 19, fontWeight: '700' },
+  proxyNoteText: { color: '#514a35', fontFamily: HAND, fontSize: 16, lineHeight: 21 },
   protocolGuide: { alignSelf: 'center', width: '100%', maxWidth: 540, marginTop: 24, gap: 8 },
   protocolGuideTitle: { fontSize: 14, textAlign: 'center' },
   protocolGuideLinks: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', columnGap: 14, rowGap: 3, maxWidth: 460, alignSelf: 'center' },

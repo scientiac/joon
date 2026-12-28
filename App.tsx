@@ -526,6 +526,9 @@ function Browser({ home }: { home: string }) {
     if (toast) showNavRef.current();
   }, [toast]);
   const reqId = useRef(0);
+  const webHistoryStep = useRef(0);
+  const expectedWebHash = useRef<string | null>(null);
+  const restoringWebHistory = useRef(false);
   const offeredFor = useRef(0); // the request the "keeps streaming" offer is about
   const sideScroll = useRef<{ id: number; y: number } | null>(null); // split: the other pane's scroll
   const splitOnRef = useRef(false); // split view is showing (read by activate, defined before it)
@@ -669,6 +672,13 @@ function Browser({ home }: { home: string }) {
       if (isTitanUrl(url)) {
         openTitanRef.current(url);
         return;
+      }
+      // Firefox Android may skip pushState entries on browser Back. Real fragment
+      // navigations are honored and give the SPA a same-document history step.
+      if (Platform.OS === 'web' && mode === 'push' && pageRef.current) {
+        const hash = `joon-page-${Date.now()}-${++webHistoryStep.current}`;
+        expectedWebHash.current = `#${hash}`;
+        window.location.hash = hash;
       }
       const id = ++reqId.current;
       if (isHistoryUrl(url) || isBookmarksUrl(url)) {
@@ -1589,8 +1599,8 @@ function Browser({ home }: { home: string }) {
   }, []);
 
   // Android back, in order: link menu, select mode, image viewer, navigator (back
-  // only folds it, never also goes back a page), an in-flight load (cancels without
-  // going back), then the previous page. Registered once and reading live values
+  // only folds it, never also goes back a page), then the previous page or cancel a load.
+  // Registered once and reading live values
   // through refs, so a press right after a state change can't see stale state.
   // A back press arriving right after a touch closed the navigator belongs to that
   // same gesture (edge-swipe back starts as a touch): it's already handled.
@@ -1606,8 +1616,8 @@ function Browser({ home }: { home: string }) {
     if (selectAt !== null) return (exitSelect(), true);
     if (viewer) return (setViewer(null), true);
     if (openRef.current || section !== 'none') return (close(), true);
-    if (loadingUrlRef.current) return (stopLoading(), true);
     if (goBack()) return true;
+    if (loadingUrlRef.current) return (stopLoading(), true);
     // Empty back stack: like Firefox Mobile, close a child tab back into its parent tab.
     const currentTab = tabs.find((tab) => tab.id === activeTab);
     const parentTab =
@@ -1638,6 +1648,30 @@ function Browser({ home }: { home: string }) {
     const sub = BackHandler.addEventListener('hardwareBackPress', () => backRef.current());
     return () => sub.remove();
   }, []);
+
+  // Route fragment-history Back through Joon's page stack. Firefox Android honors
+  // actual hash navigations even in cases where its browser Back skips pushState.
+  useEffect(() => {
+    if (Platform.OS !== 'web') return;
+    const onHashChange = () => {
+      if (expectedWebHash.current === window.location.hash) {
+        expectedWebHash.current = null;
+        return;
+      }
+      if (restoringWebHistory.current) {
+        restoringWebHistory.current = false;
+        return;
+      }
+      const dismissingOverlay = !!menu || selectAt !== null || !!viewer || openRef.current || section !== 'none';
+      const handled = backRef.current();
+      if (handled && dismissingOverlay) {
+        restoringWebHistory.current = true;
+        window.history.forward();
+      }
+    };
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, [menu, selectAt, viewer, section]);
 
   const localPages = useMemo<LocalPageData>(
     () => ({ visits, bookmarks: bookmarks.items }),
@@ -2021,7 +2055,7 @@ function Browser({ home }: { home: string }) {
       const side = 20 + Math.max(0, (w - left - right - 40 - READ_MAX) / 2);
       return {
         paddingTop: insets.top + 12,
-        paddingBottom: insets.bottom + COLLAPSED + 40,
+        paddingBottom: insets.bottom,
         paddingLeft: left + side,
         paddingRight: right + side,
       };
@@ -3101,7 +3135,7 @@ function Browser({ home }: { home: string }) {
                     onSelectText={live ? enterSelect : undefined}
                     follow={!!shown?.stream}
                     navTop={live ? navTopSV : undefined}
-                    reserveNavigatorSpace={live && open && section === 'input'}
+                    reserveNavigatorSpace={live}
                   />
                 ) : (
                   // Not loaded yet (a restored tab with no saved copy): focusing loads it.
@@ -3290,7 +3324,11 @@ function Browser({ home }: { home: string }) {
         canForward={forward.length > 0}
         onForward={goForward}
         canBack={back.length > 0}
-        onBack={goBack}
+        onBack={() => {
+          if (Platform.OS === 'web' && window.location.hash.startsWith('#joon-page-'))
+            collapseThen(() => window.history.back());
+          else goBack();
+        }}
         atHome={pageUrl === home}
         onHome={goHome}
         toast={toast ?? undefined}

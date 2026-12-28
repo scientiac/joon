@@ -29,6 +29,9 @@ const buttonStyle = { cursor: 'pointer', userSelect: 'none' } as const;
 /** The browser dock keeps the mobile navigator's shape and timing with web hit targets. */
 export const Navigator = memo(function Navigator(p: NavigatorProps) {
   const { width: screenWidth, height: screenHeight } = useWindowDimensions();
+  const [visibleHeight, setVisibleHeight] = useState(screenHeight);
+  const firefoxKeyboardInset = useSharedValue(0);
+  const isFirefox = /Firefox|Fennec/i.test(navigator.userAgent);
   const dockWidth = Math.min(560, screenWidth - 24);
   // Switch to the stacked toolbar before the address and its controls start
   // competing for space; browser zoom can make a physically wide window narrow in CSS px.
@@ -39,7 +42,7 @@ export const Navigator = memo(function Navigator(p: NavigatorProps) {
   const closedPillGap = 8;
   const pillMaxWidth = Math.max(48, Math.min(220, screenWidth - 24 - COLLAPSED - closedControlsWidth - closedPillInset - closedPillGap - 2));
   const pillTextMaxWidth = Math.max(0, pillMaxWidth - 56);
-  const maxSection = Math.max(120, screenHeight - p.bottom - rowHeight - 16);
+  const maxSection = Math.max(120, visibleHeight - p.bottom - rowHeight - 16);
   const [address, setAddress] = useState(p.url.startsWith('about:') ? '' : p.url);
   const [expandedToast, setExpandedToast] = useState(false);
   const [pillVisible, setPillVisible] = useState(false);
@@ -52,6 +55,30 @@ export const Navigator = memo(function Navigator(p: NavigatorProps) {
   const hasHome = useSharedValue(!!p.siteHome && !p.selecting ? 1 : 0);
   const sectionOpen = p.open && p.section !== 'none';
   const editing = p.open && p.section === 'history';
+
+  useEffect(() => {
+    const viewport = window.visualViewport;
+    const update = () => {
+      if (!viewport) {
+        firefoxKeyboardInset.set(0);
+        setVisibleHeight(window.innerHeight);
+        return;
+      }
+      firefoxKeyboardInset.set(
+        isFirefox ? Math.max(0, window.innerHeight - viewport.offsetTop - viewport.height) : 0,
+      );
+      setVisibleHeight(viewport.height);
+    };
+    update();
+    viewport?.addEventListener('resize', update);
+    viewport?.addEventListener('scroll', update);
+    window.addEventListener('resize', update);
+    return () => {
+      viewport?.removeEventListener('resize', update);
+      viewport?.removeEventListener('scroll', update);
+      window.removeEventListener('resize', update);
+    };
+  }, [firefoxKeyboardInset, isFirefox]);
 
   useEffect(() => setAddress(p.url.startsWith('about:') ? '' : p.url), [p.url, editing]);
   useEffect(() => {
@@ -96,6 +123,16 @@ export const Navigator = memo(function Navigator(p: NavigatorProps) {
       height: COLLAPSED + openV.get() * (rowHeight - COLLAPSED) + sectionH.get(),
     };
   }, [dockWidth, rowHeight, closedControlsWidth, closedPillGap]);
+  const keyboardLiftStyle = useAnimatedStyle(() => ({
+    transform: [{ translateY: -Math.max(0, firefoxKeyboardInset.get() + 12 - p.bottom) }],
+  }), [p.bottom]);
+  useAnimatedReaction(
+    // Only reserve the navigator row. Its expanded panel is temporary and overlays the
+    // page by design; including its full height leaves an unnecessarily large scroll gap.
+    () => p.bottom + Math.max(0, firefoxKeyboardInset.get() + 12 - p.bottom) + COLLAPSED + openV.get() * (rowHeight - COLLAPSED),
+    (top) => p.navTop?.set(top),
+    [p.bottom, rowHeight],
+  );
   const rowWidthStyle = useAnimatedStyle(() => {
     const extra = pillExtra.get();
     return {
@@ -175,7 +212,7 @@ export const Navigator = memo(function Navigator(p: NavigatorProps) {
   const panelStyle = [styles.panel, { backgroundColor: p.t.chrome, maxHeight: maxSection, width: dockWidth }];
 
   return <>
-  <Animated.View nativeID="joon-navigator" style={[styles.dock, { bottom: p.bottom, backgroundColor: p.t.chrome }, dockStyle]}>
+    <Animated.View nativeID="joon-navigator" style={[styles.dock, { bottom: p.bottom, backgroundColor: p.t.chrome }, dockStyle, keyboardLiftStyle]}>
     <Animated.View style={[styles.row, rowWidthStyle, { height: p.open ? rowHeight : COLLAPSED, backgroundColor: p.t.chrome }, p.open && narrow && styles.narrowRow]}>
       {!p.open ? <>
         <Animated.View style={[styles.closedPillSlot, pillStyle]} pointerEvents={pillVisible ? 'box-none' : 'none'}>{homePill}</Animated.View>

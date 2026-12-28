@@ -20,9 +20,18 @@ Licensed under the **SIL Open Font License 1.1**: https://openfontlicense.org
 Copyright 2013 Google LLC (https://github.com/googlefonts/noto-emoji).
 Licensed under the **SIL Open Font License 1.1**: https://openfontlicense.org
 
-## Obtainium badge (README only, not in the app)
+## Caveat (handwritten welcome note)
+
+Copyright 2014 The Caveat Project Authors (https://github.com/googlefonts/caveat).
+Licensed under the **SIL Open Font License 1.1**. The license is included at `assets/fonts/Caveat-OFL.txt`.
+
+## Store badges (hosted app)
 
 `images/badge_obtainium.png` is the "Get it on Obtainium" badge from **Obtainium**, by Imran Remtulla and contributors: https://github.com/ImranR98/Obtainium (GPL-3.0). It's hosted here, as the Obtainium wiki asks, rather than hotlinked.
+
+`images/badge_github.png` is the "Get it on GitHub" badge from https://github.com/machiav3lli/oandbackupx/tree/034b226cea5c1b30eb4f6a6f313e4dadcbb0ece4.
+
+`images/badge_fdroid.png` is the official "Get it on F-Droid" badge from https://f-droid.org/badge/get-it-on.png. The F-Droid logo is licensed under **CC BY-SA 3.0**: https://creativecommons.org/licenses/by-sa/3.0/.
 
 ## Icons
 
