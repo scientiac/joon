@@ -103,7 +103,7 @@ const builds = abis.map(([abi, slot]) => {
     `    commit: ${commit}`,
     '    sudo:',
     '      - apt-get update',
-    '      - apt-get install -y --no-install-recommends nodejs npm',
+    '      - apt-get install -y --no-install-recommends nodejs npm openjdk-17-jdk-headless',
     '    output: android/app/build/outputs/apk/release/app-release-unsigned.apk',
     '    prebuild:',
     '      - npm ci --loglevel=error',
