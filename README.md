@@ -9,9 +9,9 @@
 Joon supports Gemini, Titan, Gopher, Gophers, Gopher+, Finger, Spartan, Nex, Guppy, Scroll, Misfin, and Joonkiri feeds.
 
 <p align="center">
-  <img src="images/homepage.png" width="30%" alt="Joon home page">
-  <img src="images/page.png" width="30%" alt="A page in Joon">
-  <img src="images/urlbar.png" width="30%" alt="Joon navigator">
+  <img src="fastlane/metadata/android/en-US/images/phoneScreenshots/1.png" width="30%" alt="Joon home screen">
+  <img src="fastlane/metadata/android/en-US/images/phoneScreenshots/2.png" width="30%" alt="A Gemini page in Joon">
+  <img src="fastlane/metadata/android/en-US/images/phoneScreenshots/4.png" width="30%" alt="Joon settings">
 </p>
 
 ---
@@ -26,7 +26,13 @@ Joon supports Gemini, Titan, Gopher, Gophers, Gopher+, Finger, Spartan, Nex, Gup
 
 ## Install
 
-Get the latest APK from [GitHub Releases](https://github.com/scientiac/joon/releases), or install Joon with [Obtainium](https://apps.obtainium.imranr.dev/redirect?r=obtainium://app/%7B%22id%22%3A%22space.scientiac.joon%22%2C%22url%22%3A%22https%3A%2F%2Fgithub.com%2Fscientiac%2Fjoon%22%2C%22author%22%3A%22scientiac%22%2C%22name%22%3A%22Joon%22%7D).
+Get the latest APK from [GitHub Releases](https://github.com/scientiac/joon/releases), or add Joon to Obtainium:
+
+<p align="center">
+  <a href="https://apps.obtainium.imranr.dev/redirect?r=obtainium://app/%7B%22id%22%3A%22space.scientiac.joon%22%2C%22url%22%3A%22https%3A%2F%2Fgithub.com%2Fscientiac%2Fjoon%22%2C%22author%22%3A%22scientiac%22%2C%22name%22%3A%22Joon%22%7D">
+    <img src="images/badge_obtainium.png" alt="Get Joon on Obtainium">
+  </a>
+</p>
 
 ## Develop
 
@@ -40,5 +46,6 @@ Open the project in Expo Go. The Metro bridge handles Gemini TLS requests during
 ## Project info
 
 - [Privacy](PRIVACY.md)
+- [On AI Usage](LLMs/author-note.md)
 - [Credits and third-party notices](NOTICE.md)
 - [MIT License](LICENSE)
