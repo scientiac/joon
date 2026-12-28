@@ -126,7 +126,7 @@ const builds = abis.map(([abi, slot]) => {
     '      - node_modules',
     '    build:',
     '      - pushd android',
-    `      - gradlew-fdroid assembleRelease --no-daemon -PreactNativeArchitectures=${abi}`,
+    `      - VERSION_CODE=$$VERCODE$$ gradlew-fdroid assembleRelease --no-daemon -PreactNativeArchitectures=${abi}`,
     '      - popd',
   ].join('\n');
 }).join('\n\n');
