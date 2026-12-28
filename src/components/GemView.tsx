@@ -1247,13 +1247,11 @@ function Welcome({ t, onLink }: { t: Theme; onLink: (url: string) => void }) {
     }).finally(() => setDownloadingApk(false));
   };
   return (
-    <View style={[styles.welcome, { minHeight: height * 0.7 }]}>
+    <View style={[styles.welcome, { minHeight: height * 0.85 }]}>
       <Image source={MOON} style={styles.welcomeMoon} accessible={false} fadeDuration={0} />
       <Text style={[styles.welcomeTitle, { color: t.fg }]}>Joon</Text>
       <Text style={[styles.welcomeText, { color: t.muted }]}>Explore the smolweb.</Text>
-      <Text style={[styles.welcomeText, { color: t.muted }]}>Not sure where to start? Try 3o14.com in the URL bar.</Text>
       <View style={styles.protocolGuide}>
-        <Text style={[styles.protocolGuideTitle, { color: t.muted }]}>Explore a protocol</Text>
         <View style={styles.protocolGuideLinks}>
           {PROTOCOL_GUIDES.map(([label, url]) => (
             <Pressable key={label} accessibilityRole="link" accessibilityLabel={`${label} protocol guide`} onPress={() => onLink(url)} style={styles.protocolGuideLink}>
@@ -1262,6 +1260,7 @@ function Welcome({ t, onLink }: { t: Theme; onLink: (url: string) => void }) {
           ))}
         </View>
       </View>
+      <br/>
       <Button
         t={t}
         label="Install on Android"
@@ -1270,6 +1269,9 @@ function Welcome({ t, onLink }: { t: Theme; onLink: (url: string) => void }) {
         loading={downloadingApk}
         onPress={installAndroid}
       />
+      <br/>
+      <Text style={[styles.welcomeText, { color: t.muted }]}>Not sure where to start?</Text> 
+      <Text style={[styles.welcomeText, { color: t.muted }]}>Try `gemini://3o14.com` in the URL bar.</Text>
     </View>
   );
 }
