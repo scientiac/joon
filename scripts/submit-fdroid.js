@@ -98,19 +98,23 @@ const abis = [
 const builds = abis.map(([abi, slot]) => {
   const vercode = baseCode * 10 + slot;
   return [
-    `  - versionName: '${version}'`,
+    `  - versionName: ${version}`,
     `    versionCode: ${vercode}`,
     `    commit: ${commit}`,
     '    sudo:',
     '      - apt-get update',
     '      - apt-get install -y --no-install-recommends nodejs npm',
+    '    output: android/app/build/outputs/apk/release/app-release-unsigned.apk',
     '    prebuild:',
     '      - npm ci --loglevel=error',
-    '      - EXPO_NO_TELEMETRY=1 VERSION_CODE=$$VERCODE$$ npx expo prebuild --platform android --clean --no-install',
+    '      - EXPO_NO_TELEMETRY=1 VERSION_CODE=$$VERCODE$$ npx expo prebuild --platform',
+    '        android --clean --no-install',
     "      - sed -i '/signingConfig System.getenv/d' android/app/build.gradle",
+    '    scanignore: node_modules',
     '    build:',
-    `      - cd android && ./gradlew assembleRelease --no-daemon -PreactNativeArchitectures=${abi}`,
-    '    output: android/app/build/outputs/apk/release/app-release-unsigned.apk',
+    '      - pushd android',
+    `      - ./gradlew assembleRelease --no-daemon -PreactNativeArchitectures=${abi}`,
+    '      - popd',
   ].join('\n');
 }).join('\n\n');
 
@@ -127,11 +131,11 @@ const metadata = [
   'RepoType: git',
   'Repo: https://github.com/scientiac/joon.git',
   'Binaries: https://github.com/scientiac/joon/releases/download/v%v/joon-%v-%c.apk',
-  `AllowedAPKSigningKeys: ${signingKey}`,
   '',
   'Builds:',
   builds,
   '',
+  `AllowedAPKSigningKeys: ${signingKey}`,
   'AutoUpdateMode: Version',
   'UpdateCheckMode: Tags ^v[\\d.]+$',
   'UpdateCheckData: app.json|"versionCode":\\s*(\\d+)|.|"version":\\s*"([\\d.]+)"',
@@ -140,7 +144,7 @@ const metadata = [
   '  - 10 * %c + 2',
   '  - 10 * %c + 3',
   '  - 10 * %c + 4',
-  `CurrentVersion: '${version}'`,
+  `CurrentVersion: ${version}`,
   `CurrentVersionCode: ${baseCode * 10 + 4}`,
   '',
 ].join('\n');

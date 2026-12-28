@@ -12,8 +12,8 @@ Joon's Android source is prepared for an F-Droid build from the `master` branch.
 
    This updates `app.json`, the npm package version and lockfile, the stable Android base version code, and the F-Droid changelog. Use the next unused version. Do not reuse a released version code.
 
-2. Review and push the release commit to `master`. The Android workflow builds and publishes the signed arm64 APK first.
-3. After that workflow succeeds, `Android ABI builds` builds and uploads `armeabi-v7a`, `x86`, and `x86_64`. The normal release contains arm64. All four APKs use distinct increasing codes and must share the same release signing key.
+2. Review and push the release commit to `master`. The Android workflow builds `armeabi-v7a`, `arm64-v8a`, `x86`, and `x86_64` in parallel, verifies their signatures, and publishes them together.
+3. Each release includes an architecture-labeled APK (`joon-<version>-<abi>-<code>.apk`) and a version-code filename used by F-Droid (`joon-<version>-<code>.apk`). All four APKs use distinct increasing codes and must share the same release signing key.
 4. After all four APKs appear on the GitHub release, use **Actions → Submit to F-Droid → Run workflow** and enter the release version. The workflow opens or updates a merge request from the configured GitLab fork to `fdroid/fdroiddata`.
 5. F-Droid maintainers run their metadata/build checks and review the merge request. They control acceptance and publication; upstream automation cannot merge or publish it.
 
@@ -26,7 +26,7 @@ The release code scheme is `baseVersionCode * 10 + ABI slot`: 1 for ARMv7, 2 for
 3. Set the GitHub Actions repository variable `FDROID_GITLAB_PROJECT` to your fork path, such as `your-name/fdroiddata`.
 4. Make sure GitHub Actions has the repository's release signing secrets configured: `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, and `ANDROID_KEY_PASSWORD`. The fallback debug key is not suitable for a stable public release or signature continuity.
 
-The submission workflow downloads each published ABI APK, confirms the four use the same signing certificate, and records that certificate in the F-Droid metadata. F-Droid then tries to reproduce the APKs from the source recipe and only uses the upstream-signed copies when its build matches. If they do not match, maintainers may instead publish F-Droid-signed builds; those installs will not update an installation signed by Joon's release key.
+The submission workflow downloads each published ABI APK, confirms the four use the same signing certificate, and records that certificate in the F-Droid metadata. F-Droid then tries to reproduce the APKs from the source recipe and only uses the upstream-signed copies when its build matches. Its `scanignore: node_modules` entry is needed because locked npm dependencies contain platform-specific binaries and archives that are irrelevant to Android's build but otherwise fail F-Droid's source scan. If builds do not match, maintainers may instead publish F-Droid-signed builds; those installs will not update an installation signed by Joon's release key.
 
 ## Store images
 

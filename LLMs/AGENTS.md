@@ -240,7 +240,7 @@ Joon's motion is Reanimated 4 on the UI thread. **Read §5 before adding any ani
 
 ## 10. Building and releasing
 
-- **Only a new version builds.** CI runs a version check on every push and builds only when `app.json`'s `version` has no `v<version>` tag yet. Then it builds the signed APK, tags it and publishes a GitHub Release. Pushes that don't change the version build nothing. Manual "Run workflow" and pushed `v*` tags build on purpose.
+- **Only a new version builds.** CI runs a version check on every push and builds only when `app.json`'s `version` has no `v<version>` tag yet. Then it builds all four signed ABI APKs in parallel, tags the release, and publishes them together on GitHub. Pushes that don't change the version build nothing. Manual "Run workflow" and pushed `v*` tags build on purpose.
 - **To release:** bump `version` in `app.json` (and `package.json`), commit, push to master.
 - **Signing:** three repository secrets (`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_PASSWORD`), created by `scripts/setup-signing.sh`. The keystore lives outside the repo, and must never be committed or regenerated once a release is installed (updates would stop working).
 - **versionCode** is the workflow run number (`app.config.js`). The key alias isn't secret; it's set in the workflow.
