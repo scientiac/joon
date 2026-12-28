@@ -35,13 +35,37 @@ try {
   for (const code of expectedCodes) {
     const asset = `joon-${version}-${code}.apk`;
     execFileSync('gh', ['release', 'download', tag, '--pattern', asset, '--dir', downloadDir]);
-    const details = execFileSync(
-      'keytool',
-      ['-printcert', '-jarfile', path.join(downloadDir, asset)],
-      { encoding: 'utf8' },
-    );
-    const match = details.match(/SHA256:\s*([A-Fa-f0-9:]+)/);
-    if (!match) throw new Error(`Could not read signing certificate from ${asset}.`);
+    const apkPath = path.join(downloadDir, asset);
+    let details = '';
+    let match = null;
+
+    const sdkRoot = process.env.ANDROID_HOME || process.env.ANDROID_SDK_ROOT;
+    if (sdkRoot) {
+      const buildToolsDir = path.join(sdkRoot, 'build-tools');
+      if (fs.existsSync(buildToolsDir)) {
+        const versions = fs.readdirSync(buildToolsDir).sort();
+        const apksigner = path.join(buildToolsDir, versions.at(-1), 'apksigner');
+        if (fs.existsSync(apksigner)) {
+          details = execFileSync(apksigner, ['verify', '--print-certs', apkPath], {
+            encoding: 'utf8',
+          });
+          match = details.match(/certificate SHA-256 digest:\s*([A-Fa-f0-9:]+)/i);
+        }
+      }
+    }
+
+    if (!match) {
+      details = execFileSync('keytool', ['-printcert', '-jarfile', apkPath], {
+        encoding: 'utf8',
+      });
+      match = details.match(/SHA256:\s*([A-Fa-f0-9:]+)/);
+    }
+
+    if (!match) {
+      throw new Error(
+        `Could not read signing certificate from ${asset}.\n${details.trim()}`,
+      );
+    }
     const fingerprint = match[1].replaceAll(':', '').toLowerCase();
     if (signingKey && fingerprint !== signingKey) {
       throw new Error('The four ABI APKs do not use the same signing key.');
