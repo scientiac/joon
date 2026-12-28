@@ -76,7 +76,19 @@ try {
   fs.rmSync(downloadDir, { recursive: true, force: true });
 }
 
-const commit = execFileSync('git', ['rev-parse', `${tag}^{commit}`], { encoding: 'utf8' }).trim();
+let commit;
+try {
+  execFileSync('git', ['fetch', '--no-tags', 'origin', `refs/tags/${tag}:refs/tags/${tag}`, '--depth=1'], {
+    stdio: 'ignore',
+  });
+  commit = execFileSync('git', ['rev-parse', `${tag}^{commit}`], { encoding: 'utf8' }).trim();
+} catch {
+  const releaseCommit = JSON.parse(
+    execFileSync('gh', ['release', 'view', tag, '--json', 'targetCommitish'], { encoding: 'utf8' }),
+  );
+  commit = execFileSync('git', ['rev-parse', releaseCommit.targetCommitish], { encoding: 'utf8' }).trim();
+}
+
 const abis = [
   ['armeabi-v7a', 1],
   ['arm64-v8a', 2],
