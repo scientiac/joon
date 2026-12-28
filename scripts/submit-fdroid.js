@@ -95,6 +95,9 @@ const abis = [
   ['x86', 3],
   ['x86_64', 4],
 ];
+const nodeVersion = '22.23.2';
+const nodeArchive = `node-v${nodeVersion}-linux-x64.tar.xz`;
+const nodeSha256 = 'd60acfe00a2932254bb0ad20e01b0d74397a0875595de719654b214f4b03f307';
 const builds = abis.map(([abi, slot]) => {
   const vercode = baseCode * 10 + slot;
   return [
@@ -102,8 +105,14 @@ const builds = abis.map(([abi, slot]) => {
     `    versionCode: ${vercode}`,
     `    commit: ${commit}`,
     '    sudo:',
+    '      - echo "deb https://deb.debian.org/debian bookworm main" > /etc/apt/sources.list.d/bookworm.list',
     '      - apt-get update',
-    '      - apt-get install -y --no-install-recommends nodejs npm openjdk-17-jdk-headless',
+    '      - apt-get install -y -t bookworm openjdk-17-jdk-headless',
+    '      - update-java-alternatives -s java-1.17.0-openjdk-amd64',
+    `      - curl -fL https://nodejs.org/dist/v${nodeVersion}/${nodeArchive} -o /tmp/${nodeArchive}`,
+    `      - echo "${nodeSha256}  /tmp/${nodeArchive}" | sha256sum -c -`,
+    `      - tar -xJf /tmp/${nodeArchive} --strip-components=1 -C /usr/local`,
+    `      - rm /tmp/${nodeArchive}`,
     '    output: android/app/build/outputs/apk/release/app-release-unsigned.apk',
     '    prebuild:',
     '      - npm ci --loglevel=error',
