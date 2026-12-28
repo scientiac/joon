@@ -30,14 +30,9 @@ Joon supports Gemini, Titan, Gopher, Gophers, Gopher+, Finger, Spartan, Nex, Gup
 - Built for Android with Material You colours and native media controls.
 
 ## Install
-
 <p align="center">
-  <a href="https://github.com/scientiac/joon/releases/latest">
-    <img src="images/badge_github.png" width="160" alt="Get Joon on GitHub">
-  </a>&nbsp;&nbsp;
-  <a href="https://apps.obtainium.imranr.dev/redirect?r=obtainium://app/%7B%22id%22%3A%22space.scientiac.joon%22%2C%22url%22%3A%22https%3A%2F%2Fgithub.com%2Fscientiac%2Fjoon%22%2C%22author%22%3A%22scientiac%22%2C%22name%22%3A%22Joon%22%7D">
-    <img src="images/badge_obtainium.png" width="160" alt="Get Joon on Obtainium">
-  </a>
+  <a href="https://github.com/scientiac/joon/releases/latest"><img src="images/badge_github.png" width="160" alt="Get Joon on GitHub"></a>
+  <a href="https://apps.obtainium.imranr.dev/redirect?r=obtainium://app/%7B%22id%22%3A%22space.scientiac.joon%22%2C%22url%22%3A%22https%3A%2F%2Fgithub.com%2Fscientiac%2Fjoon%22%2C%22author%22%3A%22scientiac%22%2C%22name%22%3A%22Joon%22%7D"><img src="images/badge_obtainium.png" width="160" alt="Get Joon on Obtainium"></a>
 </p>
 
 ## Develop
