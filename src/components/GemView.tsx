@@ -729,9 +729,9 @@ function PreScroll({
         style={Platform.OS === 'web' ? [style, { width: '100%', minWidth: 0, alignSelf: 'stretch', overflowX: 'auto', overflowY: 'hidden', touchAction: 'pan-x pan-y', overscrollBehaviorX: 'contain' } as any] : style}
         accessibilityLabel={label}
       >
-        {/* RN Web gives horizontal scroll content an intrinsic width. Pin its floor to
-            the visible page column so short pre blocks still fill the reading width. */}
-        <View style={Platform.OS === 'web' ? { width: 'max-content' as any, minWidth: '100%', alignSelf: 'stretch' } : { minWidth: viewportWidth }}>{children}</View>
+        {/* Keep the scroll content and its block backgrounds at the reading width.
+            The preformatted Text itself owns any intrinsic width and horizontal overflow. */}
+        <View style={Platform.OS === 'web' ? { width: '100%', minWidth: '100%', flexGrow: 1, alignSelf: 'stretch', boxSizing: 'border-box' } as any : { minWidth: viewportWidth }}>{children}</View>
       </Animated.ScrollView>
   );
   return Platform.OS === 'web' ? scrollView : <GestureDetector gesture={pan}>{scrollView}</GestureDetector>;
@@ -1933,11 +1933,12 @@ const styles = StyleSheet.create({
     boxSizing: 'border-box',
   } as any,
   webPreBlock: {
-    width: 'max-content',
+    width: '100%',
     minWidth: '100%',
     maxWidth: 'none',
     flexShrink: 0,
     alignSelf: 'stretch',
+    boxSizing: 'border-box',
   } as any,
   preBlockPad: { paddingHorizontal: 12 },
   inlineWrap: { marginVertical: 6 },
