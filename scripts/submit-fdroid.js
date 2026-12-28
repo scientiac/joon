@@ -1,7 +1,4 @@
 const { execFileSync } = require('node:child_process');
-const fs = require('node:fs');
-const os = require('node:os');
-const path = require('node:path');
 
 const token = process.env.FDROID_GITLAB_TOKEN;
 const sourceProject = process.env.FDROID_GITLAB_PROJECT;
@@ -27,53 +24,6 @@ for (const code of expectedCodes) {
   if (!release.assets.some((asset) => asset.name === expected)) {
     throw new Error(`GitHub release ${tag} is missing ${expected}; run the ABI build first.`);
   }
-}
-
-const downloadDir = fs.mkdtempSync(path.join(os.tmpdir(), 'joon-fdroid-'));
-let signingKey;
-try {
-  for (const code of expectedCodes) {
-    const asset = `joon-${version}-${code}.apk`;
-    execFileSync('gh', ['release', 'download', tag, '--pattern', asset, '--dir', downloadDir]);
-    const apkPath = path.join(downloadDir, asset);
-    let details = '';
-    let match = null;
-
-    const sdkRoot = process.env.ANDROID_HOME || process.env.ANDROID_SDK_ROOT;
-    if (sdkRoot) {
-      const buildToolsDir = path.join(sdkRoot, 'build-tools');
-      if (fs.existsSync(buildToolsDir)) {
-        const versions = fs.readdirSync(buildToolsDir).sort();
-        const apksigner = path.join(buildToolsDir, versions.at(-1), 'apksigner');
-        if (fs.existsSync(apksigner)) {
-          details = execFileSync(apksigner, ['verify', '--print-certs', apkPath], {
-            encoding: 'utf8',
-          });
-          match = details.match(/certificate SHA-256 digest:\s*([A-Fa-f0-9:]+)/i);
-        }
-      }
-    }
-
-    if (!match) {
-      details = execFileSync('keytool', ['-printcert', '-jarfile', apkPath], {
-        encoding: 'utf8',
-      });
-      match = details.match(/SHA256:\s*([A-Fa-f0-9:]+)/);
-    }
-
-    if (!match) {
-      throw new Error(
-        `Could not read signing certificate from ${asset}.\n${details.trim()}`,
-      );
-    }
-    const fingerprint = match[1].replaceAll(':', '').toLowerCase();
-    if (signingKey && fingerprint !== signingKey) {
-      throw new Error('The four ABI APKs do not use the same signing key.');
-    }
-    signingKey = fingerprint;
-  }
-} finally {
-  fs.rmSync(downloadDir, { recursive: true, force: true });
 }
 
 let commit;
@@ -143,12 +93,9 @@ const metadata = [
   '',
   'RepoType: git',
   'Repo: https://github.com/scientiac/joon.git',
-  'Binaries: https://github.com/scientiac/joon/releases/download/v%v/joon-%v-%c.apk',
   '',
   'Builds:',
   builds,
-  '',
-  `AllowedAPKSigningKeys: ${signingKey}`,
   '',
   'AutoUpdateMode: Version',
   'UpdateCheckMode: Tags ^v[\\d.]+$',
