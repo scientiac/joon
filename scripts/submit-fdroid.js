@@ -191,26 +191,43 @@ async function main() {
 
   const openMrs = await request(
     'GET',
-    `/projects/${source.id}/merge_requests?state=opened&source_branch=${encodeURIComponent(branch)}`,
+    `/projects/${upstream.id}/merge_requests?state=opened&source_branch=${encodeURIComponent(branch)}&source_project_id=${source.id}`,
   );
-  if (openMrs.length) {
-    console.log(`F-Droid merge request already open: ${openMrs[0].web_url}`);
+  const openMr = openMrs.find(
+    (candidate) => candidate.source_branch === branch && candidate.source_project_id === source.id,
+  );
+  if (openMr) {
+    console.log(`F-Droid merge request already open and updated: ${openMr.web_url}`);
     return;
   }
 
-  const mr = await request('POST', `/projects/${source.id}/merge_requests`, {
-    source_branch: branch,
-    target_branch: upstream.default_branch,
-    target_project_id: upstream.id,
-    title: `New App: Joon (${version})`,
-    description: [
-      'Adds Joon, an Android smolweb browser.',
-      'The app source and Fastlane listing are public at https://github.com/scientiac/joon.',
-      'The build recipe runs Expo prebuild from the locked npm dependencies, builds four ABI APKs,',
-      'and references the corresponding upstream release APKs for reproducibility checks.',
-      'Please run the normal F-Droid metadata and build checks.',
-    ].join('\n\n'),
-  });
+  let mr;
+  try {
+    mr = await request('POST', `/projects/${source.id}/merge_requests`, {
+      source_branch: branch,
+      target_branch: upstream.default_branch,
+      target_project_id: upstream.id,
+      title: `New App: Joon (${version})`,
+      description: [
+        'Adds Joon, an Android smolweb browser.',
+        'The app source and Fastlane listing are public at https://github.com/scientiac/joon.',
+        'The build recipe runs Expo prebuild from the locked npm dependencies, builds four ABI APKs,',
+        'and references the corresponding upstream release APKs for reproducibility checks.',
+        'Please run the normal F-Droid metadata and build checks.',
+      ].join('\n\n'),
+    });
+  } catch (error) {
+    if (!error.message.includes('(409)')) throw error;
+    const racedMrs = await request(
+      'GET',
+      `/projects/${upstream.id}/merge_requests?state=opened&source_branch=${encodeURIComponent(branch)}&source_project_id=${source.id}`,
+    );
+    const racedMr = racedMrs.find(
+      (candidate) => candidate.source_branch === branch && candidate.source_project_id === source.id,
+    );
+    if (!racedMr) throw error;
+    mr = racedMr;
+  }
   console.log(`Opened F-Droid merge request: ${mr.web_url}`);
 }
 
