@@ -1,0 +1,1 @@
+Publish one architecture-labeled APK per ABI on GitHub releases and clean up release metadata.

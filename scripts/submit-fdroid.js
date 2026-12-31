@@ -15,14 +15,20 @@ if (tag !== `v${version}`) {
   throw new Error(`Release ${tag} does not match app.json version ${version}.`);
 }
 
+const abis = [
+  ['armeabi-v7a', 1],
+  ['arm64-v8a', 2],
+  ['x86', 3],
+  ['x86_64', 4],
+];
 const release = JSON.parse(
   execFileSync('gh', ['release', 'view', tag, '--json', 'assets'], { encoding: 'utf8' }),
 );
-const expectedCodes = [1, 2, 3, 4].map((slot) => baseCode * 10 + slot);
-for (const code of expectedCodes) {
-  const expected = `joon-${version}-${code}.apk`;
+for (const [abi, slot] of abis) {
+  const code = baseCode * 10 + slot;
+  const expected = `joon-${version}-${abi}-${code}.apk`;
   if (!release.assets.some((asset) => asset.name === expected)) {
-    throw new Error(`GitHub release ${tag} is missing ${expected}; run the ABI build first.`);
+    throw new Error(`GitHub release ${tag} is missing ${expected}; run the Android build first.`);
   }
 }
 
@@ -39,12 +45,6 @@ try {
   commit = execFileSync('git', ['rev-parse', releaseCommit.targetCommitish], { encoding: 'utf8' }).trim();
 }
 
-const abis = [
-  ['armeabi-v7a', 1],
-  ['arm64-v8a', 2],
-  ['x86', 3],
-  ['x86_64', 4],
-];
 const nodeVersion = '22.23.2';
 const nodeArchive = `node-v${nodeVersion}-linux-x64.tar.gz`;
 const nodeSha256 = 'b294a556e639d64338823920e5866c21c02741742d2e1529ee1a225c1ec9252a';

@@ -169,7 +169,6 @@ jobs:
           "$APKSIGNER" verify --verbose --print-certs "$APK"
           VERSION=$(node -p "require('./app.json').expo.version")
           mv "$APK" "joon-${VERSION}-${ABI}-${VERSION_CODE}.apk"
-          cp "joon-${VERSION}-${ABI}-${VERSION_CODE}.apk" "joon-${VERSION}-${VERSION_CODE}.apk"
 
       - name: Upload ABI artifact
         uses: actions/upload-artifact@v5

@@ -13,7 +13,7 @@ Joon's Android source is prepared for an F-Droid build from the `master` branch.
    This updates `app.json`, the npm package version and lockfile, the stable Android base version code, and the F-Droid changelog. Use the next unused version. Do not reuse a released version code.
 
 2. Review and push the release commit to `master`. The Android workflow builds `armeabi-v7a`, `arm64-v8a`, `x86`, and `x86_64` in parallel, verifies their signatures, and publishes them together.
-3. Each release includes an architecture-labeled APK (`joon-<version>-<abi>-<code>.apk`) and a version-code filename used by F-Droid (`joon-<version>-<code>.apk`). All four APKs use distinct increasing codes and must share the same release signing key.
+3. Each release includes one architecture-labeled APK per ABI (`joon-<version>-<abi>-<code>.apk`). All four APKs use distinct increasing codes and must share the same release signing key.
 4. After all four APKs appear on the GitHub release, use **Actions → Submit to F-Droid → Run workflow** and enter the release version. The workflow opens or updates a merge request from the configured GitLab fork to `fdroid/fdroiddata`.
 5. F-Droid maintainers run their metadata/build checks and review the merge request. They control acceptance and publication; upstream automation cannot merge or publish it.
 
