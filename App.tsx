@@ -66,7 +66,8 @@ import {
 import { parseGemtext, parseMarkdown, type Line } from './src/gemtext';
 import { inlinePlainText } from './src/inline';
 import { useHistory, type Visit } from './src/history';
-import { renderBookmarksLines, renderHistoryLines } from './src/internalPages';
+import { renderAboutLines, renderBookmarksLines, renderHistoryLines } from './src/internalPages';
+import { checkForUpdate, useAvailableUpdate, type UpdateInfo } from './src/updates';
 import { IdentitiesProvider, useIdentities } from './src/identities';
 import { log } from './src/log';
 import { SettingsProvider, useSettings } from './src/settings';
@@ -115,9 +116,12 @@ import {
   parseFeedRenameUrl,
 } from './src/feed/url';
 import {
+  ABOUT_URL,
   displayUrl,
   fileName,
   format,
+  isAboutCheckUrl,
+  isAboutUrl,
   isBookmarksUrl,
   isHistoryClearUrl,
   isHistoryUrl,
@@ -285,7 +289,7 @@ const isGenericMime = (mime: string) =>
 
 /** Raw protocol source for copy/select mode (undefined falls back to rendered lines). */
 function sourceFor(page: Page | null): string | undefined {
-  if (!page || isInternal(page.url) || isFeedUrl(page.url) || isHistoryUrl(page.url) || isBookmarksUrl(page.url))
+  if (!page || isInternal(page.url) || isFeedUrl(page.url) || isHistoryUrl(page.url) || isBookmarksUrl(page.url) || isAboutUrl(page.url))
     return undefined;
   if (page.stream) return streamOf(page.stream)?.text ?? (page.state === 'done' ? page.res.body : undefined);
   if (page.state !== 'done' || page.res.status >= 40) return undefined;
@@ -326,7 +330,7 @@ function selectNeedle(line: Line | undefined): string | undefined {
   }
 }
 
-type LocalPageData = { visits: Visit[]; bookmarks: Bookmark[] };
+type LocalPageData = { visits: Visit[]; bookmarks: Bookmark[]; update: UpdateInfo | null };
 
 function linesFor(page: Page | null, local?: LocalPageData): Line[] {
   if (!page) return [];
@@ -334,6 +338,7 @@ function linesFor(page: Page | null, local?: LocalPageData): Line[] {
   if (isFeedUrl(page.url)) return renderFeedLines(page.url);
   if (isHistoryUrl(page.url)) return renderHistoryLines(local?.visits ?? []);
   if (isBookmarksUrl(page.url)) return renderBookmarksLines(local?.bookmarks ?? []);
+  if (isAboutUrl(page.url)) return renderAboutLines(local?.update);
   if (page.cached) {
     const { cached, ...rest } = page;
     const note = `${cached.offline ? 'Offline copy' : 'Saved copy'} · ${ago(cached.at)} · pull to refresh`;
@@ -442,6 +447,7 @@ function Browser({ home }: { home: string }) {
   const insets = useSafeAreaInsets();
   const reduced = useReducedMotion();
   const { items: visits, visited, add: addVisit, clear: clearVisits } = useHistory();
+  const availableUpdate = useAvailableUpdate();
   const identities = useIdentities();
   const { clientCertFor } = identities;
   const titanTokens = useTitanTokens();
@@ -670,7 +676,7 @@ function Browser({ home }: { home: string }) {
         return;
       }
       const id = ++reqId.current;
-      if (isHistoryUrl(url) || isBookmarksUrl(url)) {
+      if (isHistoryUrl(url) || isBookmarksUrl(url) || isAboutUrl(url)) {
         if (isHistoryClearUrl(url)) {
           clearVisits();
           setToast({
@@ -682,6 +688,41 @@ function Browser({ home }: { home: string }) {
             retry: false,
           });
           setRefreshing(false);
+          return;
+        }
+        if (isAboutCheckUrl(url)) {
+          setRefreshing(false);
+          void checkForUpdate().then((result) => {
+            if (result.status === 'update') {
+              setToast({
+                id: Date.now(),
+                url: result.info.url,
+                kind: 'info',
+                icon: 'download-outline',
+                title: `Update ${result.info.version} available`,
+                retry: false,
+              });
+            } else if (result.status === 'up-to-date') {
+              setToast({
+                id: Date.now(),
+                url,
+                kind: 'info',
+                icon: 'checkmark-circle-outline',
+                title: `Up to date (${result.current})`,
+                retry: false,
+              });
+            } else {
+              setToast({
+                id: Date.now(),
+                url,
+                kind: 'error',
+                icon: 'alert-circle-outline',
+                title: "Couldn't check for updates",
+                detail: result.message,
+                retry: true,
+              });
+            }
+          });
           return;
         }
         loadingUrlRef.current = null;
@@ -1222,7 +1263,7 @@ function Browser({ home }: { home: string }) {
         openMisfinRef.current(target);
         return;
       }
-      if (isFeedUrl(target) || isHistoryUrl(target) || isBookmarksUrl(target)) {
+      if (isFeedUrl(target) || isHistoryUrl(target) || isBookmarksUrl(target) || isAboutUrl(target)) {
         collapseThen(() => load(target));
         return;
       }
@@ -1616,11 +1657,11 @@ function Browser({ home }: { home: string }) {
   }, []);
 
   const localPages = useMemo<LocalPageData>(
-    () => ({ visits, bookmarks: bookmarks.items }),
-    [visits, bookmarks.items],
+    () => ({ visits, bookmarks: bookmarks.items, update: availableUpdate }),
+    [visits, bookmarks.items, availableUpdate],
   );
-  const pageIsLocal = !!page && (isHistoryUrl(page.url) || isBookmarksUrl(page.url));
-  const outgoingIsLocal = !!outgoing && (isHistoryUrl(outgoing.url) || isBookmarksUrl(outgoing.url));
+  const pageIsLocal = !!page && (isHistoryUrl(page.url) || isBookmarksUrl(page.url) || isAboutUrl(page.url));
+  const outgoingIsLocal = !!outgoing && (isHistoryUrl(outgoing.url) || isBookmarksUrl(outgoing.url) || isAboutUrl(outgoing.url));
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const lines = useMemo(
     () => linesFor(page, localPages),
@@ -1638,7 +1679,8 @@ function Browser({ home }: { home: string }) {
       isInternal(page.url) ||
       isFeedUrl(page.url) ||
       isHistoryUrl(page.url) ||
-      isBookmarksUrl(page.url)
+      isBookmarksUrl(page.url) ||
+      isAboutUrl(page.url)
     )
       return undefined;
     if (page.res.status < 20 || page.res.status >= 30) return undefined;
@@ -1684,6 +1726,7 @@ function Browser({ home }: { home: string }) {
     if (isFeedUrl(pageUrl)) return isFeedManageUrl(pageUrl) ? 'Joonkiri sources' : 'Joonkiri';
     if (isHistoryUrl(pageUrl)) return 'History';
     if (isBookmarksUrl(pageUrl)) return 'Bookmarks';
+    if (isAboutUrl(pageUrl)) return 'About';
     const heading = lines.find((l) => l.kind === 'heading');
     return heading?.kind === 'heading' ? heading.text : displayUrl(pageUrl).host;
   }, [lines, pageUrl]);
@@ -2232,7 +2275,7 @@ function Browser({ home }: { home: string }) {
       setNeighbourPages((m) => (m[url] ? m : { ...m, [url]: found }));
       return found;
     }
-    if (isInternal(url) || isHistoryUrl(url) || isBookmarksUrl(url)) {
+    if (isInternal(url) || isHistoryUrl(url) || isBookmarksUrl(url) || isAboutUrl(url)) {
       const found: Page = { id: -1, url, state: 'done', res: { url, status: 20, meta: 'text/x-joon', body: '' } };
       setNeighbourPages((m) => (m[url] ? m : { ...m, [url]: found }));
       return found;
@@ -2930,6 +2973,7 @@ function Browser({ home }: { home: string }) {
     collapseThen(() => load(toast.url));
   }, [toast, collapseThen, load]);
   const openFeed = useCallback(() => collapseThen(() => load(FEED_URL, 'push')), [collapseThen, load]);
+  const openAbout = useCallback(() => collapseThen(() => load(ABOUT_URL, 'push')), [collapseThen, load]);
   const handleAddToFeed = useCallback(
     async (targetUrl: string) => {
       setOpen(false);
@@ -2979,7 +3023,7 @@ function Browser({ home }: { home: string }) {
   const themeForUrl = useThemeFor();
   const idlePage = otherTab ? (otherTab.page ?? neighbourPages[otherTab.url]) : undefined;
   const idleTheme = useMemo(() => (otherTab ? themeForUrl(otherTab.url) : t), [otherTab, themeForUrl, t]);
-  const idleIsLocal = !!idlePage && (isHistoryUrl(idlePage.url) || isBookmarksUrl(idlePage.url));
+  const idleIsLocal = !!idlePage && (isHistoryUrl(idlePage.url) || isBookmarksUrl(idlePage.url) || isAboutUrl(idlePage.url));
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const idleLines = useMemo(
     () => linesFor(idlePage ?? null, localPages),
@@ -3278,6 +3322,8 @@ function Browser({ home }: { home: string }) {
         selecting={selectAt !== null}
         onAddToFeed={() => handleAddToFeed(pageUrl)}
         onOpenFeed={openFeed}
+        onOpenAbout={openAbout}
+        availableUpdate={availableUpdate}
         bookmarks={bookmarks.items}
         bookmarked={bookmarked}
         onToggleBookmark={toggleBookmark}
@@ -3362,7 +3408,7 @@ const Neighbour = memo(function Neighbour({
   const themeFor = useThemeFor();
   const nt = useMemo(() => themeFor(info.url), [themeFor, info.url]); // stable: no needless re-renders
   const streamVersion = useStreamVersion();
-  const isLocal = !!page && (isHistoryUrl(page.url) || isBookmarksUrl(page.url));
+  const isLocal = !!page && (isHistoryUrl(page.url) || isBookmarksUrl(page.url) || isAboutUrl(page.url));
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const lines = useMemo(
     () => linesFor(page ?? null, localPages),

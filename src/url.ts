@@ -155,10 +155,12 @@ export function fileName(url: string): string {
 export const WELCOME_URL = 'about:welcome';
 export const isInternal = (url: string) => url.startsWith('about:');
 
-/** Built-in Joon history and bookmarks pages. */
+/** Built-in Joon history, bookmarks and about pages. */
 export const HISTORY_URL = 'joon://history';
 export const HISTORY_CLEAR_URL = 'joon://history/clear';
 export const BOOKMARKS_URL = 'joon://bookmarks';
+export const ABOUT_URL = 'joon://about';
+export const ABOUT_CHECK_URL = 'joon://about/check-updates';
 
 export function isHistoryUrl(url: string): boolean {
   const lower = url.trim().toLowerCase();
@@ -173,4 +175,14 @@ export function isHistoryClearUrl(url: string): boolean {
 export function isBookmarksUrl(url: string): boolean {
   const lower = url.trim().toLowerCase();
   return lower === BOOKMARKS_URL || lower.startsWith(`${BOOKMARKS_URL}/`) || lower.startsWith(`${BOOKMARKS_URL}?`);
+}
+
+export function isAboutUrl(url: string): boolean {
+  const lower = url.trim().toLowerCase();
+  return lower === ABOUT_URL || lower.startsWith(`${ABOUT_URL}/`) || lower.startsWith(`${ABOUT_URL}?`);
+}
+
+export function isAboutCheckUrl(url: string): boolean {
+  const p = parse(url.trim());
+  return p.scheme === 'joon' && (p.authority ?? '').toLowerCase() === 'about' && p.path === '/check-updates';
 }

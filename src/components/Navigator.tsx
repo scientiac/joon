@@ -32,6 +32,7 @@ import { scheduleOnRN } from 'react-native-worklets';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { Visit } from '../history';
 import type { Color, Theme } from '../theme';
+import type { UpdateInfo } from '../updates';
 import { siteRoot } from '../siteColors';
 import { displayUrl, parse } from '../url';
 import { RETAIN, SchemeIcon } from './m3';
@@ -141,6 +142,8 @@ type Props = {
   selecting: boolean; // select-text mode: hides the capsule-home pill
   onAddToFeed: () => void;
   onOpenFeed: () => void;
+  onOpenAbout: () => void;
+  availableUpdate?: UpdateInfo | null;
   bookmarks: Bookmark[];
   bookmarked: boolean;
   onToggleBookmark: () => void;
@@ -579,7 +582,7 @@ export const Navigator = memo(function Navigator(p: Props) {
             <View style={[styles.slot, { right: PAD }]}>
               <RoundButton
                 t={t}
-                label={open ? 'Settings' : 'Open navigator'}
+                label={open ? (p.availableUpdate ? 'Settings, update available' : 'Settings') : 'Open navigator'}
                 active={open && section === 'settings'}
                 onPress={open ? () => p.onSection('settings') : p.onOpen}
               >
@@ -597,6 +600,18 @@ export const Navigator = memo(function Navigator(p: Props) {
                     color={open && section === 'settings' ? t.onAccentSoft : t.fg}
                   />
                 </Animated.View>
+                {p.availableUpdate && (
+                  <View
+                    pointerEvents="none"
+                    style={[
+                      styles.updateDot,
+                      {
+                        backgroundColor: t.accent,
+                        borderColor: open && section === 'settings' ? t.accentSoft : t.chrome,
+                      },
+                    ]}
+                  />
+                )}
               </RoundButton>
             </View>
           </View>
@@ -634,7 +649,15 @@ export const Navigator = memo(function Navigator(p: Props) {
                     onCycleReload={p.onCycleReload}
                   />
                 )}
-                {section === 'settings' && <SettingsSection t={t} maxHeight={maxSection} onOpenFeed={p.onOpenFeed} />}
+                {section === 'settings' && (
+                  <SettingsSection
+                    t={t}
+                    maxHeight={maxSection}
+                    onOpenFeed={p.onOpenFeed}
+                    onOpenAbout={p.onOpenAbout}
+                    availableUpdate={p.availableUpdate}
+                  />
+                )}
                 {section === 'tabs' && (
                   <TabsSection
                     t={t}
@@ -744,7 +767,7 @@ export const Navigator = memo(function Navigator(p: Props) {
               }}
               onPress={commitOpen}
               accessibilityRole="button"
-              accessibilityLabel="Open navigator"
+              accessibilityLabel={p.availableUpdate ? 'Open navigator, update available' : 'Open navigator'}
             />
           )}
         </Animated.View>
@@ -915,6 +938,15 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   icon: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, alignItems: 'center', justifyContent: 'center' },
+  updateDot: {
+    position: 'absolute',
+    top: 6,
+    right: 6,
+    width: 9,
+    height: 9,
+    borderRadius: 4.5,
+    borderWidth: 1.5,
+  },
   address: { position: 'absolute', top: PAD, right: PAD + BTN + PAD, height: BTN },
   addressInner: { flex: 1, borderRadius: BTN / 2, overflow: 'hidden' },
   focusRing: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, borderRadius: BTN / 2, borderWidth: 2 },

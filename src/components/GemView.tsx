@@ -797,6 +797,18 @@ const GemLine = memo(function GemLine({ line, index, ctx, media }: { line: Line;
           </View>
         );
       }
+      if (ctx.pageScheme === 'joon' && line.level === 1 && line.text === 'Joon') {
+        const box = Math.round(28 * s);
+        const img = Math.round(56 * s);
+        return (
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+            <View style={{ width: box, height: box, marginTop: 14, alignItems: 'center', justifyContent: 'center' }}>
+              <Image source={MOON} style={{ width: img, height: img }} accessible={false} fadeDuration={0} />
+            </View>
+            {headingText}
+          </View>
+        );
+      }
       return headingText;
     }
     case 'link':

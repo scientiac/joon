@@ -1,0 +1,1 @@
+Add joon://about page linked from Settings with version, author, license, Twemoji attribution, and an opt-in Check for updates button.

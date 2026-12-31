@@ -1,23 +1,38 @@
+import Constants from 'expo-constants';
 import { useEffect, useState } from 'react';
 import Ionicons from '@expo/vector-icons/Ionicons';
-import { Linking, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { chooseDownloadFolder, downloadFolderName } from '../../downloads';
 import { normalizeUrl } from '../../gemini';
 import { defaultScrollLanguages } from '../../protocols/scroll';
 import { useSettings, type TextSize, type ThemePref } from '../../settings';
 import { displayUrl } from '../../url';
 import { supportsDynamicColor, useChangeAppearance, type Theme } from '../../theme';
+import type { UpdateInfo } from '../../updates';
 import { Segmented, SwitchRow } from '../m3';
 import { SectionHeader } from './SectionHeader';
 import { FireflyIcon } from '../../feed/FireflyIcon';
 import { RETAIN } from '../m3';
 
 /** How Joon looks and where it starts. */
-export function SettingsSection({ t, maxHeight, onOpenFeed }: { t: Theme; maxHeight: number; onOpenFeed?: () => void }) {
+export function SettingsSection({
+  t,
+  maxHeight,
+  onOpenFeed,
+  onOpenAbout,
+  availableUpdate,
+}: {
+  t: Theme;
+  maxHeight: number;
+  onOpenFeed?: () => void;
+  onOpenAbout?: () => void;
+  availableUpdate?: UpdateInfo | null;
+}) {
   const { settings, update } = useSettings();
   const changeAppearance = useChangeAppearance();
   const [home, setHome] = useState(settings.home);
   const [scrollLangs, setScrollLangs] = useState(settings.scrollLanguages);
+  const version = Constants.expoConfig?.version;
   const commitHome = () => {
     update({ home: normalizeUrl(home) }); // empty = no home: new tabs show the welcome page
   };
@@ -187,17 +202,28 @@ export function SettingsSection({ t, maxHeight, onOpenFeed }: { t: Theme; maxHei
           <DownloadFolder t={t} />
         </Group>
 
-        {/* Attribution the Twemoji licence (CC BY 4.0) requires. Full notices: NOTICE.md. */}
-        <Pressable
-          pressRetentionOffset={RETAIN}
-          onPress={() => Linking.openURL('https://creativecommons.org/licenses/by/4.0/').catch(() => {})}
-          accessibilityRole="link"
-          style={styles.credit}
-        >
-          <Text style={[styles.creditText, { color: t.muted }]}>
-            Moon icon adapted from Twemoji by Twitter, Inc and other contributors, CC BY 4.0
-          </Text>
-        </Pressable>
+        {onOpenAbout && (
+          <View style={[styles.group, styles.aboutGroup]}>
+            <View style={[styles.feedClip, { backgroundColor: t.surface }]}>
+              <Pressable
+                pressRetentionOffset={RETAIN}
+                onPress={onOpenAbout}
+                android_ripple={{ color: t.ripple }}
+                accessibilityRole="button"
+                accessibilityLabel={availableUpdate ? `About Joon, update ${availableUpdate.version} available` : 'About Joon'}
+                style={styles.feedButton}
+              >
+                <Ionicons name="information-circle-outline" size={20} color={t.accent} />
+                <View style={styles.aboutLabelRow}>
+                  <Text style={[styles.aboutTitle, { color: t.fg }]}>About</Text>
+                  {availableUpdate && <View style={[styles.updateDot, { backgroundColor: t.accent }]} />}
+                </View>
+                {version && <Text style={[styles.aboutVersion, { color: t.muted }]}>{version}</Text>}
+                <Ionicons name="chevron-forward" size={18} color={t.muted} />
+              </Pressable>
+            </View>
+          </View>
+        )}
       </ScrollView>
     </View>
   );
@@ -331,8 +357,11 @@ function Group({ t, label, children }: { t: Theme; label: string; children: Reac
 }
 
 const styles = StyleSheet.create({
-  credit: { paddingHorizontal: 20, paddingTop: 14, paddingBottom: 4 },
-  creditText: { fontSize: 11, lineHeight: 16, textAlign: 'center' },
+  aboutGroup: { paddingTop: 12 },
+  aboutLabelRow: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 8 },
+  aboutTitle: { fontSize: 15, fontWeight: '500' },
+  updateDot: { width: 7, height: 7, borderRadius: 3.5 },
+  aboutVersion: { fontSize: 13 },
   root: { paddingBottom: 14 },
   feedClip: { borderRadius: 16, overflow: 'hidden' },
   feedButton: { flexDirection: 'row', alignItems: 'center', gap: 14, paddingHorizontal: 14, height: 48 },
